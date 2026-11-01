@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 
 from bs4 import BeautifulSoup
@@ -203,12 +204,17 @@ def fetch_news(start_date: str | None = None, end_date: str | None = None,
         s, e_ = lo.strftime('%Y-%m-%d'), chunk_end.strftime('%Y-%m-%d')
         params = {'startDate': s, 'endDate': e_,
                   'criteria': '4', 'archive': 'news'}
-        try:
-            r = dse_get(NEWS_URL, params=params, headers=_HEADERS, timeout=40)
-            r.raise_for_status()
-            items.extend(parse_news_html(r.content))
-        except Exception as e:
-            logger.error(f"news fetch failed ({s}..{e_}): {e}")
+        for attempt in range(3):   # the legacy site throws sporadic 500s
+            try:
+                r = dse_get(NEWS_URL, params=params, headers=_HEADERS, timeout=40)
+                r.raise_for_status()
+                items.extend(parse_news_html(r.content))
+                break
+            except Exception as e:
+                if attempt == 2:
+                    logger.error(f"news fetch failed ({s}..{e_}): {e}")
+                else:
+                    time.sleep(3 * (attempt + 1))
         lo = chunk_end + timedelta(days=1)
 
     # Chunks never overlap, but dedupe on hash defensively.
