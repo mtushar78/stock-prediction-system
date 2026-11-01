@@ -18,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.db_manager import DatabaseManager
-from src.dse_tls import dse_get
+from src.dse_tls import DSE_LEGACY_BASE, dse_get
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -29,7 +29,7 @@ PROXY_PASSWORD = "KqiazP8y7cMZZW41"
 proxy_url = f"http://{PROXY_USERNAME}:{PROXY_PASSWORD}@geo.iproyal.com:12321"
 PROXIES = {"http": proxy_url, "https": proxy_url}
 
-DSE_COMPANY_URL = "https://www.dsebd.org/displayCompany.php?name={ticker}"
+DSE_COMPANY_URL = DSE_LEGACY_BASE + "/displayCompany.php?name={ticker}"
 
 
 def _parse_number(text: str):

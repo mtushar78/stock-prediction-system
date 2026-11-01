@@ -15,7 +15,7 @@ import time
 # Add parent directory to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from src.db_manager import DatabaseManager
-from src.dse_tls import dse_get
+from src.dse_tls import DSE_LEGACY_BASE, DSE_LIVE_SNAPSHOT_URL, dse_get
 
 # Proxy configuration
 PROXY_SERVER = "http://geo.iproyal.com:12321"
@@ -28,8 +28,62 @@ PROXIES = {
     "https": proxy_url
 }
 
-DSE_URL = "https://www.dsebd.org/latest_share_price_scroll_l.php"
+DSE_URL = DSE_LEGACY_BASE + "/latest_share_price_scroll_l.php"
 DATA_DIR = Path(__file__).parent.parent / "data"
+
+
+def scrape_dse_snapshot():
+    """Primary source: the new www.dse.com.bd JSON feed.
+
+    Returns rows in the same shape as the legacy HTML scraper so storage and
+    downstream code are unchanged. Differences vs the legacy page: it carries a
+    real OPEN price (the legacy page only had YCP, used as an open proxy).
+    Kept consistent with legacy conventions: close = LTP, and an untraded stock
+    is stored with close/high/low = 0 and open = YCP.
+    """
+    print(f"Fetching data from {DSE_LIVE_SNAPSHOT_URL}...")
+    try:
+        r = dse_get(DSE_LIVE_SNAPSHOT_URL, proxies=PROXIES,
+                    headers={'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json'},
+                    timeout=30)
+        r.raise_for_status()
+        snap = r.json()
+
+        # "Nov 01, 2026 at 2:40 PM" — the date the prices belong to.
+        trade_time = snap['market']['totals']['tradeTime']
+        date_str = datetime.strptime(trade_time.split(' at ')[0].strip(),
+                                     "%b %d, %Y").strftime('%Y-%m-%d')
+
+        cols = snap['prices']['cols']
+        ix = {c: i for i, c in enumerate(cols)}
+        data = []
+        for row in snap['prices']['rows']:
+            if row[ix['board']] != 'PUBLIC':   # skip DEBT / G-Sec yield boards
+                continue
+            num = lambda k: float(row[ix[k]] or 0)
+            c, h, l = num('ltp'), num('high'), num('low')
+            o = num('open') or num('ycp')
+            if h > 0 and l > 0 and h >= l:
+                o = min(max(o, l), h)
+            data.append({
+                'ticker': row[ix['code']],
+                'open': o,
+                'high': h,
+                'low': l,
+                'close': c,
+                'volume': int(num('volume')),
+                'trade_count': int(num('trades')),
+                'value_mn': num('value'),
+            })
+        if len(data) < 300:
+            print(f"Snapshot looks incomplete ({len(data)} stocks)")
+            return None, None
+        print(f"Extracted date: {date_str}")
+        print(f"Scraped {len(data)} stocks (Mode: JSON snapshot)")
+        return data, date_str
+    except Exception as e:
+        print(f"Snapshot error: {e}")
+        return None, None
 
 
 def scrape_dse_data():
@@ -240,7 +294,10 @@ def run_daily_scraper(is_final=1):
     # Scrape with retry
     data, date_str = None, None
     for attempt in range(3):
-        data, date_str = scrape_dse_data()
+        data, date_str = scrape_dse_snapshot()
+        if not (data and date_str):
+            print("Falling back to legacy HTML page...")
+            data, date_str = scrape_dse_data()
         if data and date_str:
             break
         if attempt < 2:

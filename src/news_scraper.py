@@ -38,11 +38,11 @@ from datetime import datetime, timedelta
 
 from bs4 import BeautifulSoup
 
-from src.dse_tls import dse_get
+from src.dse_tls import DSE_LEGACY_BASE, dse_get
 
 logger = logging.getLogger(__name__)
 
-NEWS_URL = "https://www.dsebd.org/old_news.php"
+NEWS_URL = DSE_LEGACY_BASE + "/old_news.php"
 _HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
                   '(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
@@ -193,16 +193,26 @@ def fetch_news(start_date: str | None = None, end_date: str | None = None,
         start_date = (datetime.strptime(end_date, '%Y-%m-%d')
                       - timedelta(days=days)).strftime('%Y-%m-%d')
 
-    params = {'startDate': start_date, 'endDate': end_date,
-              'criteria': '4', 'archive': 'news'}
-    try:
-        r = dse_get(NEWS_URL, params=params, headers=_HEADERS, timeout=40)
-        r.raise_for_status()
-    except Exception as e:
-        logger.error(f"news fetch failed ({start_date}..{end_date}): {e}")
-        return []
+    # old.dsebd.org answers 500 for ranges longer than ~5 days, so fetch in
+    # 3-day windows and stitch them together.
+    items = []
+    lo = datetime.strptime(start_date, '%Y-%m-%d')
+    hi = datetime.strptime(end_date, '%Y-%m-%d')
+    while lo <= hi:
+        chunk_end = min(lo + timedelta(days=2), hi)
+        s, e_ = lo.strftime('%Y-%m-%d'), chunk_end.strftime('%Y-%m-%d')
+        params = {'startDate': s, 'endDate': e_,
+                  'criteria': '4', 'archive': 'news'}
+        try:
+            r = dse_get(NEWS_URL, params=params, headers=_HEADERS, timeout=40)
+            r.raise_for_status()
+            items.extend(parse_news_html(r.content))
+        except Exception as e:
+            logger.error(f"news fetch failed ({s}..{e_}): {e}")
+        lo = chunk_end + timedelta(days=1)
 
-    items = parse_news_html(r.content)
+    # Chunks never overlap, but dedupe on hash defensively.
+    items = list({it['hash']: it for it in items}.values())
     # Newest first; within a day preserve archive order.
     items.sort(key=lambda x: x['date'], reverse=True)
     logger.info(f"Fetched {len(items)} news items ({start_date}..{end_date})")

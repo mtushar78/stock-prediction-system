@@ -16,6 +16,14 @@ import warnings
 
 import requests
 import certifi
+
+# DSE moved its public site to www.dse.com.bd (a new Next.js app) around
+# 2026-09-24; every legacy www.dsebd.org/*.php page now answers 410 Gone. The
+# legacy pages still live, unchanged, on old.dsebd.org — use that host.
+DSE_LEGACY_BASE = "https://old.dsebd.org"
+# New site's JSON feed (same data as latest_share_price_scroll_l.php plus a
+# real OPEN price). Used as the primary source by the daily scraper.
+DSE_LIVE_SNAPSHOT_URL = "https://www.dse.com.bd/api/live/snapshot"
 from urllib3.exceptions import InsecureRequestWarning
 
 # Sectigo "Public Server Authentication CA DV R36" intermediate, fetched from
