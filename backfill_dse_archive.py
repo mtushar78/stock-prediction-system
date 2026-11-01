@@ -16,6 +16,7 @@ Usage:
 """
 
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -35,10 +36,14 @@ def _num(s):
 
 def fetch_archive(start, end):
     """Return {date: [row dict, ...]} for every instrument in [start, end]."""
-    r = dse_get(ARCHIVE_URL,
-                params={'startDate': start, 'endDate': end,
-                        'inst': 'All Instrument', 'archive': 'data'},
-                headers={'User-Agent': 'Mozilla/5.0'}, timeout=120)
+    for attempt in range(4):   # the legacy archive throws sporadic 500s
+        r = dse_get(ARCHIVE_URL,
+                    params={'startDate': start, 'endDate': end,
+                            'inst': 'All Instrument', 'archive': 'data'},
+                    headers={'User-Agent': 'Mozilla/5.0'}, timeout=120)
+        if r.ok or attempt == 3:
+            break
+        time.sleep(5 * (attempt + 1))
     r.raise_for_status()
     soup = BeautifulSoup(r.content, 'html.parser')
     table = max(soup.find_all('table'), key=lambda t: len(t.find_all('tr')))
@@ -69,11 +74,11 @@ def main(start, end):
         sys.exit(f"Could not load live universe ({len(universe)} tickers)")
     print(f"Universe: {len(universe)} tickers")
 
-    # The archive 500s on very large pages; go a week at a time.
+    # The archive 500s on large pages; go three days at a time.
     lo, hi = datetime.strptime(start, '%Y-%m-%d'), datetime.strptime(end, '%Y-%m-%d')
     total_days = 0
     while lo <= hi:
-        chunk_end = min(lo + timedelta(days=6), hi)
+        chunk_end = min(lo + timedelta(days=2), hi)
         s, e = lo.strftime('%Y-%m-%d'), chunk_end.strftime('%Y-%m-%d')
         by_date = fetch_archive(s, e)
         for d in sorted(by_date):
