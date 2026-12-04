@@ -147,6 +147,21 @@ export default function PlaybookPage() {
         your own 14-year, cost-adjusted DSE backtests, not theory.
       </p>
 
+      {/* Dec 2026 — the three watchlist menus became one page (Buy Radar). */}
+      <a href="/radar" className="block border border-emerald-600 bg-emerald-950/40 hover:bg-emerald-950/60 transition rounded p-4 mb-5">
+        <div className="text-emerald-300 text-xs font-bold uppercase tracking-wide mb-1">New — start here: Buy Radar</div>
+        <p className="text-white text-sm leading-relaxed">
+          <b>Coiled Springs, Rebounds and Momentum are now one page.</b> A fresh audit found the three lists picked no
+          better than a random stock (−0.4% to −0.6% per trade vs −0.9%). Buy Radar replaces them with one tested buy
+          list and a 🟢🟡🔴 market light: <b>50% of its trades won, +3.4% each after costs</b> (2018–2026).
+        </p>
+        <ul className="text-xs text-emerald-100/90 mt-2 space-y-0.5">
+          <li>• Wherever this page says &quot;Momentum page&quot;, &quot;Coils&quot; or &quot;Rebounds&quot; → open <b>Buy Radar</b>.</li>
+          <li>• Buy Radar rule: buy on 🟢 days only, hold ~30 sessions, stop −15%, no profit target.</li>
+          <li>• The <b>Reversal play</b> below is unchanged — and now emails you the moment a signal fires.</li>
+        </ul>
+      </a>
+
       <div className="border border-sky-700/50 bg-sky-950/30 rounded p-4 mb-5">
         <div className="text-sky-300 text-xs font-bold uppercase tracking-wide mb-1">The whole game in one sentence</div>
         <p className="text-white font-semibold leading-relaxed">

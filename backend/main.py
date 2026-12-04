@@ -16,6 +16,7 @@ import numpy as np
 import logging
 from datetime import datetime
 import asyncio
+import threading
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 import pytz
@@ -371,6 +372,16 @@ async def scheduled_scraper_and_analysis(is_final: int = 0):
         _REBOUND_CACHE.clear()
         _UNUSUAL_CACHE.clear()
         _MOMENTUM_CACHE.clear()
+        _RADAR_CACHE.clear()
+
+        # Buy Radar: rescan on the fresh prices and email the owner if this scan
+        # is worth it (morning brief / new buys / light change / closing call).
+        # Never allowed to break the scrape job.
+        try:
+            note = await asyncio.to_thread(_radar_after_scrape, bool(is_final))
+            logger.info(f"📡 Buy Radar [{update_type}]: {note}")
+        except Exception as _re:
+            logger.error(f"Buy Radar notify failed (non-fatal): {_re}")
 
         logger.info(f"✅ Scraper and analysis completed [{update_type}]")
         logger.info("🔄 Data refresh complete - fresh connections will be used on next API call")
@@ -539,6 +550,8 @@ async def lifespan(app: FastAPI):
     logger.info("Scheduler started: DSE Scraper + Weekly Fundamentals")
     logger.info("  - 10:00 AM–1:56 PM (intraday, every 8 min)")
     logger.info("  - 2:05 PM (FINAL)")
+    logger.info("  - Buy Radar emails ride on each scrape (10:30 brief · new buys · 1:30 closing call)")
+    logger.info("  - Reversal signals are emailed the moment they fire")
     logger.info("  - 2:30 PM (SQLite -> PG backup sync)")
     logger.info("  - Saturday 8 AM (fundamentals refresh)")
 
@@ -1546,6 +1559,111 @@ def get_rebounds():
         logger.error(f"rebounds scan failed: {e}")
         import traceback
         logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Buy Radar — the ONE ranked buy list. Replaces the Coiled Springs / Rebounds /
+# Momentum menus (their ideas are now model inputs; see docs/BUY_RADAR.md).
+# Engine: src/opportunity_engine.py · emails: src/radar_notifier.py.
+# ---------------------------------------------------------------------------
+_RADAR_CACHE: dict = {}
+_RADAR_LOCK = threading.Lock()
+
+
+def _radar_key(engine) -> str:
+    """Data fingerprint + how many of the latest day's rows are final, so the
+    cached scan is replaced both when prices move and when the day closes."""
+    fp = _universe_fingerprint(engine)
+    try:
+        from sqlalchemy import text as _t
+        r = pd.read_sql_query(_t(
+            "SELECT COALESCE(SUM(is_final), 0) f FROM stock_data "
+            "WHERE date = (SELECT MAX(date) FROM stock_data)"), engine)
+        return f"{fp}|{int(r['f'].iloc[0])}"
+    except Exception:
+        return fp
+
+
+def _radar_result(engine) -> dict:
+    """The current Buy Radar scan, computed once per data fingerprint. The lock
+    means a burst of requests after a scrape triggers ONE scan, not one each."""
+    from src.opportunity_engine import scan
+    key = _radar_key(engine)
+    hit = _RADAR_CACHE.get(key)
+    if hit is not None:
+        return hit
+    with _RADAR_LOCK:
+        hit = _RADAR_CACHE.get(key)
+        if hit is not None:
+            return hit
+        res = scan(engine)
+        _RADAR_CACHE.clear()          # only ever hold the current fingerprint
+        _RADAR_CACHE[key] = res
+        return res
+
+
+def _radar_after_scrape(is_final: bool) -> dict:
+    """Runs in a worker thread after every scheduled scrape."""
+    from src import radar_notifier
+    db = DatabaseManager()
+    try:
+        res = _radar_result(db.engine)
+        light = (res.get('light') or {}).get('state')
+        # Reversal signals first: they are emailed the moment they fire.
+        try:
+            rev = radar_notifier.process_reversals(
+                db.engine, res.get('as_of'), is_final=is_final, light=light,
+                season_fn=lambda: _compute_market_breadth(None))
+        except Exception as e:
+            logger.error(f"reversal alert failed (non-fatal): {e}")
+            rev = {'action': 'error'}
+        radar = radar_notifier.process_scan(db.engine, res, is_final=is_final)
+        return {'radar': radar, 'reversal': rev}
+    finally:
+        db.close()
+
+
+@app.get("/api/radar")
+def get_radar():
+    """Buy Radar: the market light (GREEN / AMBER / RED), every buy-grade stock
+    for today (no cap on how many), and the full ranked universe with a
+    Coil / Rebound / Momentum tag per stock. One model, one score."""
+    from src import radar_notifier
+    db = DatabaseManager()
+    try:
+        res = dict(_radar_result(db.engine))
+        res['recent'] = radar_notifier.recent_picks(db.engine)
+        res['reversals'] = radar_notifier.current_reversals(db.engine, day=res.get('as_of'))
+        res['email_on'] = radar_notifier.email_configured()
+        return res
+    except Exception as e:
+        logger.error(f"radar scan failed: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
+@app.post("/api/radar/email-now")
+def radar_email_now(admin: dict = Depends(auth.require_admin)):
+    """Email the current buy list to the owner right now (admin only)."""
+    from src import radar_notifier
+    db = DatabaseManager()
+    try:
+        if not radar_notifier.email_configured():
+            raise HTTPException(status_code=503, detail="Email is not set up on the server.")
+        out = radar_notifier.send_brief(db.engine, _radar_result(db.engine), 'manual')
+        if not out.get('ok'):
+            raise HTTPException(status_code=502, detail=out.get('error') or 'send failed')
+        return {'ok': True, 'subject': out.get('subject')}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"radar email-now failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         db.close()

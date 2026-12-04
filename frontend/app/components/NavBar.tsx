@@ -16,14 +16,12 @@ import axios from 'axios';
 import {
   TrendingUp,
   Activity,
-  Rocket,
-  Zap,
+  Crosshair,
   Landmark,
   Radar,
   Calculator,
   Settings,
   LogOut,
-  Sprout,
   BookOpen,
   type LucideIcon,
 } from 'lucide-react';
@@ -44,9 +42,9 @@ interface NavItem {
 const NAV: NavItem[] = [
   { href: '/', label: 'Dashboard', icon: TrendingUp, active: 'bg-emerald-600 text-white border-emerald-500' },
   { href: '/chart-analysis', label: 'Chart Analyst', icon: Activity, active: 'bg-purple-600 text-white border-purple-500' },
-  { href: '/coils', label: 'Coiled Springs', icon: Sprout, active: 'bg-fuchsia-600 text-white border-fuchsia-500' },
-  { href: '/rebounds', label: 'Rebounds', icon: Rocket, active: 'bg-teal-600 text-white border-teal-500' },
-  { href: '/momentum', label: 'Momentum', icon: Zap, active: 'bg-indigo-600 text-white border-indigo-500' },
+  // Buy Radar = the old Coiled Springs + Rebounds + Momentum menus, merged into
+  // one ranked buy list (their routes now redirect here).
+  { href: '/radar', label: 'Buy Radar', icon: Crosshair, active: 'bg-emerald-600 text-white border-emerald-500' },
   { href: '/long-term', label: 'Long-Term', icon: Landmark, active: 'bg-emerald-700 text-white border-emerald-600' },
   { href: '/news', label: 'News & Rumors', icon: Radar, active: 'bg-amber-600 text-white border-amber-500' },
   { href: '/analyze', label: 'Manual Analyze', icon: Calculator, active: 'bg-blue-600 text-white border-blue-500' },
