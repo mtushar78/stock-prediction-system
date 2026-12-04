@@ -635,12 +635,17 @@ def scan(engine, now: datetime | None = None, as_of: str | None = None) -> dict:
     else:
         verdict = grade_word
 
+    # One-sector warning. Must also fire on a SHORT list (3 of 3 in one sector is
+    # the most concentrated case there is).
     sector_note = None
-    if len(picks) >= 4:
+    if len(picks) >= 2:
         sec = pd.Series([s_['sector'] or 'Unknown' for s_ in picks]).value_counts()
-        if sec.iloc[0] >= 3 and sec.iloc[0] / len(picks) >= 0.4:
-            sector_note = (f"{int(sec.iloc[0])} of {len(picks)} are {sec.index[0]} — "
-                           f"don't put everything in one sector.")
+        top, k, n_p = sec.index[0], int(sec.iloc[0]), len(picks)
+        if k == n_p:
+            sector_note = (f"All {k} are {top} — one sector, so they tend to rise and fall together. "
+                           f"Buy smaller.")
+        elif (k >= 2 and k / n_p >= 0.5) or (k >= 3 and k / n_p >= 0.4):
+            sector_note = f"{k} of {n_p} are {top} — don't put everything in one sector."
 
     counts = {'buyable': n_buy, 'scanned': int(len(T)), 'buy_grade': len(picks),
               'near': sum(1 for s_ in stocks if s_['verdict'] == 'NEAR'),

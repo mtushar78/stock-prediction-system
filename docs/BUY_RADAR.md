@@ -56,7 +56,10 @@ GREEN ≈ 46% of sessions.
 **BUY-grade = score in the day's top 10% AND win chance ≥ 50%, on a GREEN day.**
 Typically ~13 names (up to 34); on one green day in five, none. Z-category
 stocks are never on it (a safety rule — not backtested, category history is
-not available).
+not available). About 130 tickers are Z today, and the backtest could not
+exclude them — so the live list can be shorter than the tested one, and the
+tested numbers include stocks the live list would skip. The page and the
+emails name what was skipped, and warn when most of the list sits in one sector.
 
 ### The exit
 
@@ -83,8 +86,9 @@ By year: 2018 +4.2 · 2019 +0.8 · 2020 +8.5 · 2021 +3.5 · **2022 −2.0** · 
 2024 +0.3 · 2025 +3.7 · 2026 +5.5.
 
 Portfolio test (equal slots, never re-buying a held name): 5 slots +8.8%/yr,
-10 slots +8.7%/yr, 20 slots +9.9%/yr; worst fall −30% to −38%; losing years
-2018, 2022, 2024.
+10 slots +8.7%/yr, 20 slots +9.9%/yr; worst fall −30% to −38%. Every version
+lost money in 2018, 2022 and 2024 (5 slots also in 2019 and 2020, 10 slots in
+2019); 2021 alone made +38% to +88%.
 
 ### Read this before trusting it
 

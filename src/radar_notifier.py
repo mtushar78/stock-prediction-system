@@ -349,6 +349,21 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
         "That is a result too — keep your cash for a better day.</p>")
     sector_note = (f"<p style='margin:8px 0 0;font-size:12px;color:#b45309'>⚠ {_html.escape(result['sector_note'])}</p>"
                    if result.get('sector_note') and buy_on else '')
+    # Why a high-ranked name is NOT on the list — so a short list is never a mystery.
+    stocks = result.get('stocks') or []
+    skipped_z = [s['ticker'] for s in stocks if s.get('verdict') == 'SKIP_Z']
+    near = [s['ticker'] for s in stocks if s.get('verdict') == 'NEAR']
+    left_out = []
+    if state == 'GREEN':
+        if skipped_z:
+            left_out.append(f"Scored high but skipped — Z-category (junk board): {_name_list(skipped_z, 8)}")
+        if near:
+            left_out.append(f"Just under the bar — watch, don't buy: {_name_list(near, 8)}")
+    left_out_html = ''.join(
+        f"<p style='margin:6px 0 0;font-size:12px;color:#6b7280'>{_html.escape(x)}</p>" for x in left_out)
+    note_html = (f"<p style='margin:8px 0 0;font-size:13px;color:#374151;background:#f3f4f6;"
+                 f"padding:8px 10px;border-radius:6px'>{_html.escape(ctx['note'])}</p>"
+                 if ctx.get('note') else '')
 
     checks = ''.join(
         f"<div style='font-size:12px;color:#374151'>{'✅' if c['ok'] else '❌'} {_html.escape(c['label'])} "
@@ -371,10 +386,10 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
   <div style="font-size:19px;font-weight:700;margin-top:2px">{dot} {_html.escape(light['title'])}</div>
 </div>
 <div style="border:1px solid #e5e7eb;border-top:0;border-radius:0 0 8px 8px;padding:14px 16px">
-  <p style="margin:0;font-size:14px">{lead}</p>{changes}
+  <p style="margin:0;font-size:14px">{lead}</p>{note_html}{changes}
   <div style="margin:10px 0 0">{checks}</div>
   <h3 style="margin:16px 0 4px;font-size:14px;color:{color}">{list_title}</h3>
-  {table}{sector_note}
+  {table}{sector_note}{left_out_html}
   <h3 style="margin:16px 0 4px;font-size:14px">How to trade it</h3>
   <ul style="margin:0;padding-left:18px;font-size:13px;color:#374151;line-height:1.5">{plan_html}</ul>
   <h3 style="margin:16px 0 4px;font-size:14px">Honest numbers (tested 2018–2026 on data the model never saw)</h3>
@@ -389,6 +404,11 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
                  f"[{_SETUP.get(p['setup'], p['setup'])}]  stop {p['stop']}  hold until {p['hold_until']}")
         if p.get('why') and p.get('pos', 99) <= FULL_CARDS:
             t.append('   ' + ' / '.join(p['why'][:3]))
+    if result.get('sector_note') and buy_on:
+        t.append('! ' + result['sector_note'])
+    t += left_out
+    if ctx.get('note'):
+        t += ['', ctx['note']]
     t += ['', 'How to trade it:'] + [f"- {x}" for x in plan]
     t += ['', 'Honest numbers:'] + [f"- {x}" for x in track_lines]
     t += ['', f"{app_url}/radar"]
