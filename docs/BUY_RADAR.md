@@ -67,6 +67,39 @@ Hold **30 sessions**, **−15% stop**, **no profit target**. Tight stops and
 targets were tested and removed: the same buys with +10% / −7% / 20 days made
 +0.3% instead of +3.4%. DSE winners are few and large.
 
+### The sell plan (Dashboard → Current Holdings)
+
+Every holding gets a **target price**, a **stop** and a **hold-until date**
+(`src/exit_planner.py`). The rules were chosen in `exit_plan_study.py`: same
+buys, ~60 different exits, 2018–2026, after 1% costs. Average per trade:
+
+| Exit | Buy Radar buys | Reversal buys | Any stock |
+|---|---|---|---|
+| Old portfolio rules (−7% stop, ATR trailing stop, 10-day "zombie") | +0.3% | +2.1% | −0.7% |
+| Hold 30 sessions, −15% stop | +3.4% | +1.1% | −1.0% |
+| **The sell plan** | **+4.0%** | **+2.5%** | **+0.3%** |
+
+| Rule | What it does | Why |
+|---|---|---|
+| Hold-until date | 30 sessions after the buy (20 for a reversal buy). On that day: close above the 20-day average, in profit, light not RED → the date moves 5 sessions later (max 60). Otherwise sell. | Extending strong holdings: +3.4% → +3.8%, better in 7 of 9 years. |
+| Market exit | 10 RED-light closes in a row → sell next session. | Helped every entry set; on "any stock" it turned −0.8% into +0.4%, 9 of 9 years. 5–8 RED days was too twitchy. |
+| Stop | −15% (−10% for a reversal buy, as the reversal emails say). | −10% on Radar buys cost 0.6% per trade; no stop at all was best on paper but is not a risk anyone should carry. |
+| Target — trend holdings | 30% above the 20-day average (never under +10% on the buy). Moves daily. After a close above it, sell on the first lower close. | **Every nearer target lost money**: +10% → +1.5%, +20% → +2.8%, +30% → +3.3% vs +3.4% with none. This far one is free (+4.0%). |
+| Target — reversal buys | Fixed +25% on the buy price. | Reversals are bounces, not trends: a target helps there (+2.3% → +2.5%). |
+
+How a holding is typed: bought within 7 days after a reversal signal →
+reversal plan; a Buy Radar pick or anything else → trend plan.
+
+The plan is **replayed from the buy date on every page load** (prices + the
+stored market light in `market_light_log`), so it cannot drift. The first rule
+that fires ends the plan, exactly as in the backtest — the live code was
+checked against the simulator on 18,600 historical trades with zero differences.
+A holding kept past its plan shows **PAST PLAN**: the tested edge is over.
+
+Owners can also set **their own sell date** per holding (🔔). Dashboard banner
++ one email per event: stop hit, target reached / done, hold date (at the
+1:30 PM scan: "sell before the close" or "date moved"), market exit, own date.
+
 ## 3. Results (walk-forward, 2018–2026, after 1% costs)
 
 To score year Y the model only sees data up to Y−1, minus a 35-session purge.
@@ -114,6 +147,7 @@ Sent through Resend (`RESEND_API_KEY`, `RADAR_EMAIL_TO`, optional `APP_URL` in
 | Closing call | first scan ≥ 13:30 — **the list to act on** |
 | After close | only if the 14:05 final prices add a new name |
 | 🚨 Reversal signal | **immediately** when the dashboard reversal signal fires — once per stock per day |
+| 🔴 Sell plan | a holding's stop / target / hold date / market exit fires, or the owner's own sell date arrives — once per event, to that holding's owner |
 
 State is in SQLite (`radar_state`, `radar_alert_log`, `radar_picks_log`), so a
 restart never double-sends. Final buy lists are logged daily; the page shows
@@ -127,6 +161,8 @@ how past lists are doing.
 | `src/opp_model.py` | numpy tree scorer + per-stock reasons |
 | `src/opportunity_engine.py` | live scan (one bulk read, cached history) |
 | `src/radar_notifier.py` | emails + state + picks log |
+| `src/exit_planner.py` | sell plan per holding (target, stop, hold-until date, own date) + its emails |
+| `exit_plan_study.py` | the exit backtest behind the sell plan (research venv) |
 | `src/models/opportunity_model.json` | exported model + its track record |
 | `backend/main.py` | `/api/radar`, `/api/radar/email-now`, scheduler hook |
 | `frontend/app/radar/page.tsx` | the page |

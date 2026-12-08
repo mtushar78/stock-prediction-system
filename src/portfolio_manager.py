@@ -1,10 +1,11 @@
 """
-Portfolio Manager - The Harvest Module (Level 2)
-Manages portfolio and generates sell signals based on:
-1. Emergency Brake (-7% stop loss)
-2. The Ratchet (Dynamic 2x ATR trailing stop - adapts to volatility)
-3. The Climax (Volume anomaly detection)
-4. The Zombie Killer (Time-based exit for dead positions)
+Portfolio Manager — holdings, buys, sells and the purchase/sale journals.
+
+SELL DECISIONS MOVED (Dec 2026): the dashboard's target price, stop, hold-until
+date and alerts now come from src/exit_planner.py. check_sell_signals() below is
+the OLD rule set (-7% stop, 2x ATR trailing stop, climax, 10-day "zombie"). It
+is kept only for the command line; the API no longer calls it, because those
+rules tested far worse (exit_plan_study.py: +0.3% per trade vs +4.0%).
 """
 
 import pandas as pd

@@ -1621,7 +1621,16 @@ def _radar_after_scrape(is_final: bool) -> dict:
             logger.error(f"reversal alert failed (non-fatal): {e}")
             rev = {'action': 'error'}
         radar = radar_notifier.process_scan(db.engine, res, is_final=is_final)
-        return {'radar': radar, 'reversal': rev}
+        # Sell plan: store today's market light, then email each holder the
+        # sell-plan events (stop / target / hold date / their own date) once.
+        try:
+            from src import exit_planner
+            exit_planner.sync_light(db.engine, res)
+            sell = exit_planner.process_alerts(db.engine)
+        except Exception as e:
+            logger.error(f"sell plan alert failed (non-fatal): {e}")
+            sell = {'action': 'error'}
+        return {'radar': radar, 'reversal': rev, 'sell_plan': sell}
     finally:
         db.close()
 
@@ -2630,9 +2639,24 @@ def get_score_history(ticker: str, days: int = 20):
             db.close()
 
 
+def _sell_plans(engine, user_id: int, portfolio_df) -> dict:
+    """{ticker: sell plan} for a user's holdings (src/exit_planner.py). Never
+    raises: the holdings table must still load if the planner has a bad day."""
+    try:
+        from src import exit_planner
+        exit_planner.sync_light(engine)
+        return exit_planner.plans_for(engine, portfolio_df.to_dict('records'), user_id=user_id)
+    except Exception as e:
+        logger.error(f"sell plan failed (non-fatal): {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+        return {}
+
+
 @app.get("/api/portfolio")
 def get_portfolio(user_id: int = Depends(auth.current_user_id)):
-    """Get current portfolio holdings with live P/L and Level 2 sell logic details"""
+    """Current holdings with live P/L and, per holding, the sell plan: target
+    price, stop, hold-until date and the owner's own sell date."""
     db = None
     try:
         pm = PortfolioManager()
@@ -2641,9 +2665,9 @@ def get_portfolio(user_id: int = Depends(auth.current_user_id)):
         if portfolio_df.empty:
             return []
 
-        # Get current prices and calculate P/L with Level 2 details
         db = DatabaseManager()
-        
+        plans = _sell_plans(db.engine, user_id, portfolio_df)
+
         results = []
         for _, position in portfolio_df.iterrows():
             try:
@@ -2695,33 +2719,16 @@ def get_portfolio(user_id: int = Depends(auth.current_user_id)):
                 else:
                     rvol = 0
                 
-                # Calculate stop prices
-                stop_loss_price = position['buy_price'] * 0.93  # -7% Emergency Brake
-                
-                # Dynamic ATR-based trailing stop
-                if atr > 0:
-                    atr_stop_distance = 2 * atr
-                    trailing_stop_price = position['highest_seen'] - atr_stop_distance
-                    stop_type = f"ATR"
-                else:
-                    trailing_stop_price = position['highest_seen'] * 0.95
-                    stop_type = "Fixed 5%"
-                
-                # Determine status and check for zombie
-                status = 'HOLD'
-                is_zombie = days_held > 10 and profit_pct < 2
-                
-                # Check sell conditions
-                if current_price <= stop_loss_price:
-                    status = 'STOP_LOSS'
-                elif current_price <= trailing_stop_price:
-                    # A trailing stop is only "taking profit" if we are actually
-                    # in profit. If price pulled back below entry, it's a trend
-                    # exit AT A LOSS — labelling it TAKE_PROFIT is misleading.
-                    status = 'TAKE_PROFIT' if profit_pct > 0 else 'TREND_EXIT'
-                elif is_zombie:
-                    status = 'ZOMBIE_WARNING'
-                
+                # The sell plan decides the status and the stop. (The old -7% /
+                # ATR-trailing / "zombie" rules tested far worse and are gone —
+                # see exit_plan_study.py.)
+                plan = plans.get(ticker)
+                status = plan['status'] if plan else 'HOLD'
+                stop_loss_price = plan['stop_price'] if plan else position['buy_price'] * 0.85
+                trailing_stop_price = stop_loss_price
+                stop_type = 'PLAN'
+                is_zombie = False
+
                 # Get total cost and commission from database with defaults
                 total_cost = position.get('total_cost', position['buy_price'] * position['quantity'])
                 commission_paid = position.get('commission_paid', 0)
@@ -2758,14 +2765,16 @@ def get_portfolio(user_id: int = Depends(auth.current_user_id)):
                     'stop_loss_price': round(stop_loss_price, 2),
                     'trailing_stop_price': round(trailing_stop_price, 2),
                     'stop_type': stop_type,
-                    'atr_distance': round(2 * float(atr), 2) if atr > 0 else 0,
+                    'atr_distance': 0,
                     'is_zombie': bool(is_zombie),
                     'volume': int(current_volume),
                     # Commission and cost details
                     'total_cost': round(float(total_cost), 2),
                     'commission_paid': round(float(commission_paid), 2),
                     # RSI (optional)
-                    'rsi': round(float(rsi), 1) if rsi is not None else None
+                    'rsi': round(float(rsi), 1) if rsi is not None else None,
+                    # Target / stop / hold-until date / own date
+                    'plan': plan,
                 })
                 
                 logger.debug(f"✅ Portfolio item processed: {ticker}")
@@ -3006,6 +3015,16 @@ def remove_trade(ticker: str, sell_price: Optional[float] = None, notes: str = "
     try:
         pm = PortfolioManager()
         sale = pm.remove_position(user_id, ticker.upper(), sell_price=sell_price, notes=notes)
+        # The holding is gone: drop its own-date + alert state so a later
+        # re-buy of the same stock starts a clean plan.
+        _db = DatabaseManager()
+        try:
+            from src import exit_planner
+            exit_planner.clear_position(_db.engine, user_id, ticker.upper())
+        except Exception as _e:
+            logger.warning(f"sell plan cleanup skipped for {ticker}: {_e}")
+        finally:
+            _db.close()
 
         return {
             "success": True,
@@ -3044,33 +3063,81 @@ def get_sale_history(user_id: int = Depends(auth.current_user_id)):
         logger.error(f"Error getting sale history: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
+class SellDateRequest(BaseModel):
+    date: Optional[str] = None          # YYYY-MM-DD, or null/empty to clear
+
+
+@app.put("/api/portfolio/{ticker}/sell-date")
+def set_sell_date(ticker: str, body: SellDateRequest, user_id: int = Depends(auth.current_user_id)):
+    """Set (or clear) the owner's own sell date for one holding. The dashboard
+    and an email remind them when it arrives."""
+    from src import exit_planner
+    tk = (ticker or "").strip().upper()
+    day = (body.date or "").strip()[:10] or None
+    if day:
+        try:
+            datetime.strptime(day, '%Y-%m-%d')
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Date must look like 2026-12-31.")
+        if day < datetime.now(BANGLADESH_TZ).strftime('%Y-%m-%d'):
+            raise HTTPException(status_code=422, detail="Pick today or a later date.")
+    db = DatabaseManager()
+    try:
+        held = PortfolioManager().get_portfolio(user_id)
+        if held.empty or tk not in set(held['ticker'].astype(str)):
+            raise HTTPException(status_code=404, detail=f"{tk} is not in your holdings.")
+        exit_planner.set_my_date(db.engine, user_id, tk, day)
+        return {"success": True, "ticker": tk, "my_date": day}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error setting sell date: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
 @app.get("/api/alerts")
 def get_alerts(user_id: int = Depends(auth.current_user_id)):
-    """Get SELL signals (Stop Loss / Take Profit / Climax)"""
+    """Holdings whose sell plan needs action now: stop or target hit, hold date
+    reached, market exit, or the owner's own sell date has arrived."""
+    db = None
     try:
-        pm = PortfolioManager()
-        signals = pm.check_sell_signals(user_id, verbose=False)
-        
-        # Format for frontend
+        from src import exit_planner
+        portfolio_df = PortfolioManager().get_portfolio(user_id)
+        if portfolio_df.empty:
+            return []
+        db = DatabaseManager()
+        plans = _sell_plans(db.engine, user_id, portfolio_df)
+        order = {'CRITICAL': 0, 'HIGH': 1, 'MEDIUM': 2}
         alerts = []
-        for signal in signals:
+        for _, position in portfolio_df.iterrows():
+            plan = plans.get(position['ticker'])
+            hit = exit_planner.alert_for(plan) if plan else None
+            if not hit:
+                continue
+            buy = float(position['buy_price'])
+            price = plan.get('last_price') or buy
             alerts.append({
-                'ticker': signal['ticker'],
-                'type': signal['signal_type'],
-                'value': f"{signal['profit_pct']:+.1f}%",
-                'action': signal['action'],
-                'reason': signal['reason'],
-                'urgency': signal['urgency'],
-                'current_price': signal['current_price'],
-                'buy_price': signal['buy_price'],
-                'profit_amount': signal['profit_amount']
+                'ticker': position['ticker'],
+                'type': hit['type'],
+                'value': f"{(price - buy) / buy * 100:+.1f}%",
+                'action': hit['action'],
+                'reason': hit['reason'],
+                'urgency': hit['urgency'],
+                'current_price': round(float(price), 2),
+                'buy_price': round(buy, 2),
+                'profit_amount': round((price - buy) * int(position['quantity']), 2),
             })
-        
+        alerts.sort(key=lambda a: order.get(a['urgency'], 9))
         return alerts
-    
+
     except Exception as e:
         logger.error(f"Error getting alerts: {e}")
         return []
+    finally:
+        if db is not None:
+            db.close()
 
 @app.get("/api/portfolio/summary")
 def get_portfolio_summary(user_id: int = Depends(auth.current_user_id)):

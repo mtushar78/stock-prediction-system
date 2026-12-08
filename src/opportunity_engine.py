@@ -181,11 +181,13 @@ _KEEP_ARRAYS = ('close_raw', 'sma20', 'sma50', 'sma200', 'hi20_prev', 'lo20', 'h
                 'lo252', 'atr', 'volume', 'turn', 'turn20', 'above20', 'above50', 'above200')
 
 
-def build_frame(engine, as_of: str | None = None, vol_scale: float = 1.0):
-    """(context frame for the last CTX_DATES sessions, per-ticker extras, as_of).
+def build_frame(engine, as_of: str | None = None, vol_scale: float = 1.0,
+                ctx_dates: int = CTX_DATES):
+    """(context frame for the last `ctx_dates` sessions, per-ticker extras, as_of).
 
     `vol_scale` (>1 intraday) multiplies today's partial volume up to a full-day
-    estimate. Pass `as_of` to replay a past date (parity tests).
+    estimate. Pass `as_of` to replay a past date (parity tests). `ctx_dates` is
+    only raised by light_history(), which needs a longer run of market days.
     """
     if as_of is None:
         as_of = str(pd.read_sql_query(text("SELECT MAX(date) AS d FROM stock_data"),
@@ -224,7 +226,7 @@ def build_frame(engine, as_of: str | None = None, vol_scale: float = 1.0):
         c_raw = c.copy()
         o, h, l, c, _f, gaps = adjust_ohlc(o, h, l, c)
         F = ticker_features(o, h, l, c, v, c_raw=c_raw)
-        k = min(CTX_DATES, len(c))
+        k = min(ctx_dates, len(c))
         fr = pd.DataFrame({name: np.asarray(arr[-k:], dtype=float) for name, arr in F.items()})
         fr.insert(0, 'ticker', tk)
         fr.insert(1, 'date', dates[-k:])
@@ -244,6 +246,27 @@ def build_frame(engine, as_of: str | None = None, vol_scale: float = 1.0):
     df = pd.concat(frames, ignore_index=True)
     df = add_context(df)
     return df, extras, as_of, is_final
+
+
+def light_history(engine, sessions: int = 200, as_of: str | None = None) -> tuple:
+    """([{date, state}] oldest first, as_of, is_final) — the market light for the
+    last `sessions` trading days, from the same code the live scan uses.
+
+    The scan itself only keeps ~30 days (its 80-day frame, minus the 50 days the
+    index average needs). The sell plan (src/exit_planner.py) needs more: the
+    light on every hold-until date of the last 60 sessions, and how many RED
+    days in a row. Heavy (a full feature pass) — callers store the result.
+    """
+    warm = 55                                  # 50-day index average + 10-day breadth change
+    df, _extras, as_of, is_final = build_frame(engine, as_of=as_of, ctx_dates=sessions + warm)
+    if df is None:
+        return [], as_of, is_final
+    hist = (df.groupby('date', sort=True)
+              .agg(b20=('breadth20', 'first'), b50=('breadth50', 'first'),
+                   chg=('breadth_chg10', 'first'), idx=('idx_d50', 'first')).tail(sessions))
+    out = [{'date': str(d), 'state': str(market_light(r.b20, r.b50, r.chg, r.idx))}
+           for d, r in hist.iterrows() if not (math.isnan(r.chg) or math.isnan(r.idx))]
+    return out, as_of, is_final
 
 
 # ------------------------------------------------------------------------- #

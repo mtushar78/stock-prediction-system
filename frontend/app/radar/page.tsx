@@ -411,8 +411,9 @@ function RadarInner() {
                 <li>🟢 <b>Buy only on green days</b>, and only stocks on the buy list.</li>
                 <li>⚖️ <b>Same amount in each.</b> Can&apos;t buy them all? Start from the top.</li>
                 <li>🕐 <b>Best time: 1:30–2:00 PM</b> (the closing call), or the next morning.</li>
-                <li>⏳ <b>Hold about {data.rules.hold_sessions} trading days</b> (~6 weeks). No profit target — let winners run.</li>
+                <li>⏳ <b>Hold about {data.rules.hold_sessions} trading days</b> (~6 weeks). Let winners run.</li>
                 <li>🛑 <b>Sell early only at the stop</b> (−{data.rules.stop_pct}%).</li>
+                <li>📅 <b>Add each buy on the dashboard.</b> It tracks the sell date, target and stop, and emails you.</li>
                 <li>🐜 These are mostly <b>small stocks</b>. Keep each buy small next to its daily trading.</li>
               </ul>
               <div className="mt-3 text-[11px] text-gray-500 leading-relaxed">

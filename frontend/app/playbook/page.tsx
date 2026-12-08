@@ -157,7 +157,8 @@ export default function PlaybookPage() {
         </p>
         <ul className="text-xs text-emerald-100/90 mt-2 space-y-0.5">
           <li>• Wherever this page says &quot;Momentum page&quot;, &quot;Coils&quot; or &quot;Rebounds&quot; → open <b>Buy Radar</b>.</li>
-          <li>• Buy Radar rule: buy on 🟢 days only, hold ~30 sessions, stop −15%, no profit target.</li>
+          <li>• Buy Radar rule: buy on 🟢 days only, hold ~30 sessions, stop −15%, let winners run.</li>
+          <li>• After you buy, add it on the Dashboard. <b>Current Holdings</b> shows each one&apos;s target, stop and sell date, and emails you when it is time.</li>
           <li>• The <b>Reversal play</b> below is unchanged — and now emails you the moment a signal fires.</li>
         </ul>
       </a>

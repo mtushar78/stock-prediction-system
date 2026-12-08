@@ -128,6 +128,40 @@ export interface EntryGuidance {
   entry_warning: string | null;
 }
 
+// Sell plan for one holding (src/exit_planner.py). Recomputed on every load.
+export interface SellPlan {
+  setup: 'REVERSAL' | 'RADAR' | 'OWN' | string;
+  setup_label: string;
+  kind: 'TREND' | 'BOUNCE' | string;
+  status: 'HOLD' | 'DECIDE' | 'TARGET' | 'SELL' | string;
+  code: string;
+  label: string;
+  reason: string;
+  target_price: number | null;
+  target_pct: number | null;       // vs the buy price
+  to_target_pct: number | null;    // from the current price
+  target_kind: 'fixed' | 'moving' | string;
+  target_reached: boolean;
+  stop_price: number;
+  stop_pct: number;
+  hold_until: string | null;       // YYYY-MM-DD
+  hold_max: string | null;
+  sessions_held: number;
+  sessions_left: number | null;
+  extended: number;                // times the hold date was moved later
+  ended: { code: string; date: string } | null;
+  decide: 'extend' | 'sell' | null;
+  my_date: string | null;          // the owner's own sell date
+  my_due: boolean;
+  my_days_left?: number | null;
+  price_adjusted: boolean;
+  fresh: boolean;
+  as_of: string;
+  is_final: boolean;
+  events: Array<{ date: string; text: string }>;
+  rules: { hold: number; max: number; ext: number; stop: number; red_run: number; target: number; min_gain: number };
+}
+
 export interface PortfolioItem {
   ticker: string;
   buy_price: number;
@@ -153,6 +187,8 @@ export interface PortfolioItem {
   // New fields
   total_cost?: number;
   commission_paid?: number;
+  // Target / stop / hold-until date / own date
+  plan?: SellPlan | null;
 }
 
 export interface ScoreHistoryRow {

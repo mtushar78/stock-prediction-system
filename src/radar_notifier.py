@@ -167,9 +167,11 @@ def email_configured() -> bool:
     return bool(os.environ.get('RESEND_API_KEY') and os.environ.get('RADAR_EMAIL_TO'))
 
 
-def send_email(subject: str, html: str, text_body: str) -> tuple:
+def send_email(subject: str, html: str, text_body: str, to: str | None = None) -> tuple:
+    """Send through Resend. `to` defaults to the owner (RADAR_EMAIL_TO); the sell
+    plan passes each holder's own address."""
     key = os.environ.get('RESEND_API_KEY')
-    to = os.environ.get('RADAR_EMAIL_TO')
+    to = to or os.environ.get('RADAR_EMAIL_TO')
     if not key or not to:
         return False, 'RESEND_API_KEY / RADAR_EMAIL_TO not set'
     sender = os.environ.get('RADAR_EMAIL_FROM', 'DSE Buy Radar <onboarding@resend.dev>')
@@ -375,8 +377,9 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
          if buy_on else "No new buys until the light is green and a stock clears the bar."),
         "These are mostly small stocks — keep each buy small next to its daily trading.",
         "Best time to buy: 1:30–2:00 PM, or the next morning.",
-        "Hold about 30 trading days (6 weeks). No profit target — let winners run.",
+        "Hold about 30 trading days (6 weeks). Let winners run.",
         "Sell early only if the price falls to the stop (−15%).",
+        "Add each buy on the dashboard — it tracks the sell date, target and stop, and emails you.",
     ]
     plan_html = ''.join(f"<li>{_html.escape(x)}</li>" for x in plan)
 

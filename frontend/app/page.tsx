@@ -21,6 +21,7 @@ import OverheatedDetailModal from './components/OverheatedDetailModal';
 import ReversalTracker from './components/ReversalTracker';
 import QualityScreen from './components/QualityScreen';
 import PortfolioDetailModal from './components/PortfolioDetailModal';
+import SellDateModal from './components/SellDateModal';
 import PurchaseHistoryModal from './components/PurchaseHistoryModal';
 import RealizedPnl from './components/RealizedPnl';
 import PriceHistoryModal from './components/PriceHistoryModal';
@@ -71,6 +72,8 @@ export default function Dashboard() {
   const [purchaseHistory, setPurchaseHistory] = useState<PurchaseHistory[]>([]);
 
   const [priceHistoryModal, setPriceHistoryModal] = useState<{ ticker: string; currentPrice?: number } | null>(null);
+  // Ticker whose "my sell date" picker is open
+  const [sellDateFor, setSellDateFor] = useState<string | null>(null);
 
   // Keyboard shortcut handler
   useEffect(() => {
@@ -303,6 +306,20 @@ export default function Dashboard() {
     }
   };
 
+  // Save (or clear, with null) the owner's own sell date for a holding.
+  // Returns an error message for the picker to show, or null on success.
+  const handleSaveSellDate = async (ticker: string, date: string | null): Promise<string | null> => {
+    try {
+      await axios.put(`${API_URL}/api/portfolio/${ticker}/sell-date`, { date });
+      await fetchData(histDateRef.current === null);
+      return null;
+    } catch (err: unknown) {
+      const e = err as { response?: { data?: { detail?: unknown } }; message?: string };
+      const detail = e.response?.data?.detail;
+      return typeof detail === 'string' ? detail : (e.message || 'Could not save the date.');
+    }
+  };
+
   // Handle Purchase History Click
   const handlePurchaseHistoryClick = async (ticker: string) => {
     try {
@@ -387,6 +404,7 @@ export default function Dashboard() {
             onHistoryClick={handlePurchaseHistoryClick}
             onInfoClick={(index) => setActiveModal(signals.length + index)}
             onPriceInfoClick={(ticker, currentPrice) => setPriceHistoryModal({ ticker, currentPrice })}
+            onSetDate={(ticker) => setSellDateFor(ticker)}
             onRemove={handleRemovePosition}
             activeModalIndex={activeModal !== null && activeModal >= signals.length ? activeModal - signals.length : null}
           />
@@ -479,7 +497,17 @@ export default function Dashboard() {
       {activeModal !== null && activeModal >= signals.length && portfolio[activeModal - signals.length] && (
         <PortfolioDetailModal
           item={portfolio[activeModal - signals.length]}
+          onSetDate={(ticker) => setSellDateFor(ticker)}
           onClose={() => setActiveModal(null)}
+        />
+      )}
+
+      {sellDateFor && portfolio.find((p) => p.ticker === sellDateFor) && (
+        <SellDateModal
+          key={sellDateFor}
+          item={portfolio.find((p) => p.ticker === sellDateFor)!}
+          onSave={handleSaveSellDate}
+          onClose={() => setSellDateFor(null)}
         />
       )}
 
