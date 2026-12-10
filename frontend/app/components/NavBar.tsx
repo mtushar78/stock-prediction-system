@@ -19,6 +19,7 @@ import {
   Crosshair,
   Landmark,
   Radar,
+  Bot,
   Calculator,
   Settings,
   LogOut,
@@ -45,6 +46,8 @@ const NAV: NavItem[] = [
   // Buy Radar = the old Coiled Springs + Rebounds + Momentum menus, merged into
   // one ranked buy list (their routes now redirect here).
   { href: '/radar', label: 'Buy Radar', icon: Crosshair, active: 'bg-emerald-600 text-white border-emerald-500' },
+  // Robot = a paper account that follows the Buy Radar + sell plan by itself.
+  { href: '/robot', label: 'Robot', icon: Bot, active: 'bg-cyan-600 text-white border-cyan-500' },
   { href: '/long-term', label: 'Long-Term', icon: Landmark, active: 'bg-emerald-700 text-white border-emerald-600' },
   { href: '/news', label: 'News & Rumors', icon: Radar, active: 'bg-amber-600 text-white border-amber-500' },
   { href: '/analyze', label: 'Manual Analyze', icon: Calculator, active: 'bg-blue-600 text-white border-blue-500' },

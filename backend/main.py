@@ -552,6 +552,7 @@ async def lifespan(app: FastAPI):
     logger.info("  - 2:05 PM (FINAL)")
     logger.info("  - Buy Radar emails ride on each scrape (10:30 brief · new buys · 1:30 closing call)")
     logger.info("  - Reversal signals are emailed the moment they fire")
+    logger.info("  - Robot trader (paper) acts on each scrape: sells by the sell plan, buys at the 1:30 closing call")
     logger.info("  - 2:30 PM (SQLite -> PG backup sync)")
     logger.info("  - Saturday 8 AM (fundamentals refresh)")
 
@@ -1630,7 +1631,17 @@ def _radar_after_scrape(is_final: bool) -> dict:
         except Exception as e:
             logger.error(f"sell plan alert failed (non-fatal): {e}")
             sell = {'action': 'error'}
-        return {'radar': radar, 'reversal': rev, 'sell_plan': sell}
+        # Robot trader: the paper account acts on this same scan (sells by the
+        # sell plan on any scan, buys once at the 1:30 PM closing call).
+        try:
+            from src import paper_robot
+            robot = paper_robot.step(db.engine, res, is_final=is_final)
+        except Exception as e:
+            logger.error(f"robot trader failed (non-fatal): {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+            robot = {'action': 'error'}
+        return {'radar': radar, 'reversal': rev, 'sell_plan': sell, 'robot': robot}
     finally:
         db.close()
 
@@ -1673,6 +1684,34 @@ def radar_email_now(admin: dict = Depends(auth.require_admin)):
         raise
     except Exception as e:
         logger.error(f"radar email-now failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Robot trader — a paper account (20,000 Tk of pretend money) that follows the
+# Buy Radar list and the sell plan on its own. Engine: src/paper_robot.py.
+# It trades inside _radar_after_scrape; this route only reads.
+# ---------------------------------------------------------------------------
+@app.get("/api/robot")
+def get_robot():
+    """The robot trader's account: money, holdings with their sell plans,
+    closed trades, the equity curve, its diary, and what it would do next."""
+    from src import exit_planner, paper_robot
+    db = DatabaseManager()
+    try:
+        try:
+            res = _radar_result(db.engine)
+        except Exception as e:                      # the page must still load without a scan
+            logger.error(f"robot: radar scan failed (non-fatal): {e}")
+            res = None
+        exit_planner.sync_light(db.engine)
+        return paper_robot.status(db.engine, res)
+    except Exception as e:
+        logger.error(f"robot status failed: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         db.close()

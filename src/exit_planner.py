@@ -407,6 +407,7 @@ def replay(pos: dict, S: dict | None, sess: list, light: dict, redrun: dict,
         'hold_until': None, 'hold_max': None, 'sessions_held': k_now, 'sessions_left': None,
         'extended': 0, 'ended': None, 'armed_on': None, 'decide': None,
         'my_date': None, 'my_due': False, 'price_adjusted': False, 'fresh': False,
+        'falling': False,              # target reached earlier AND lower today (live bar)
         'as_of': as_of, 'is_final': bool(day_final), 'events': [],
         'rules': {'hold': hold0, 'max': HOLD_MAX, 'ext': EXT_STEP, 'stop': stop_pct, 'red_run': RED_RUN,
                   'target': TARGET_BOUNCE if kind == 'BOUNCE' else STRETCH, 'min_gain': MIN_GAIN},
@@ -559,6 +560,7 @@ def replay(pos: dict, S: dict | None, sess: list, light: dict, redrun: dict,
             plan['status'], plan['code'], plan['label'] = 'TARGET', 'TARGET_REACHED', 'TARGET REACHED'
             plan['reason'] = f"Closed above its target on {_nice(armed_on)}. Sell on the first day it closes lower."
             if live_bar and len(C) >= 2 and c_now < float(C[-2]):
+                plan['falling'] = True
                 plan['reason'] += ' It is lower today — that is the sell signal if it closes like this.'
             plan['fresh'] = True
         else:
@@ -580,8 +582,10 @@ def replay(pos: dict, S: dict | None, sess: list, light: dict, redrun: dict,
 # Plans for a list of holdings
 # ------------------------------------------------------------------------- #
 def plans_for(engine, positions: list, user_id: int | None = None, now: datetime | None = None,
-              rows: dict | None = None) -> dict:
-    """{ticker: plan} for `positions` ([{ticker, buy_price, purchase_date, ...}])."""
+              rows: dict | None = None, tags: dict | None = None) -> dict:
+    """{ticker: plan} for `positions` ([{ticker, buy_price, purchase_date, ...}]).
+    `tags` ({ticker: REVERSAL / RADAR / OWN}) fixes a holding's type instead of
+    looking it up — the robot trader stores the type when it buys."""
     ensure_tables(engine)
     pos = []
     for p in positions:
@@ -603,7 +607,7 @@ def plans_for(engine, positions: list, user_id: int | None = None, now: datetime
     light, redrun, light_final = _light_maps(engine, start)
     # Today's close rules need today's FINAL light. Until it lands, today stays open.
     day_done = bool(day_final and light_final.get(as_of))
-    tags = _tags(engine, pos)
+    tags = {**_tags(engine, pos), **{k: v for k, v in (tags or {}).items() if v in _SETUP_LABEL}}
     if rows is None:
         rows = _plan_rows(engine, user_id) if user_id is not None else {}
     today = _today(now)

@@ -153,7 +153,30 @@ State is in SQLite (`radar_state`, `radar_alert_log`, `radar_picks_log`), so a
 restart never double-sends. Final buy lists are logged daily; the page shows
 how past lists are doing.
 
-## 5. Files
+## 5. Robot Trader (`/robot`, `src/paper_robot.py`)
+
+A paper account — 20,000 Tk of pretend money, real prices — that follows the
+rules above with nobody touching it. It is a live forward test of the app's
+own advice, and a way to watch the rules being applied.
+
+| | Rule |
+|---|---|
+| When | Once a market day, at the first scan ≥ 1:30 PM (the closing call). |
+| Buy | GREEN days only, from the buy list, best first. 10 equal slots (1/10 of the account's worth each). Never re-buys a held name. |
+| Sell | The sell plan above, replayed for each holding. Stops are checked on every scan; a plan that ended at yesterday's close is sold at the first scan of the next session. |
+| T+2 | A buy on day D can be sold from D+2. |
+| Costs | 0.5% each way (0.4% commission + 0.1% slippage) = the backtest's 1% round trip. |
+| Fills | The last traded price at the scan. No fill if the stock has not traded today or sits on its lower price limit. |
+
+Two rules are the robot's own housekeeping and are **not backtested**: at most
+3 new buys a day (spreads entry dates) and at most 3 holdings per sector.
+
+Tables: `robot_account`, `robot_positions` (one row per round trip),
+`robot_days` (daily worth + the day's flags), `robot_log` (the diary). The robot
+runs inside `_radar_after_scrape`; `/api/robot` only reads. Every write is
+guarded, so a restart or a repeated scan cannot trade twice.
+
+## 6. Files
 
 | File | Role |
 |---|---|
@@ -163,6 +186,8 @@ how past lists are doing.
 | `src/radar_notifier.py` | emails + state + picks log |
 | `src/exit_planner.py` | sell plan per holding (target, stop, hold-until date, own date) + its emails |
 | `exit_plan_study.py` | the exit backtest behind the sell plan (research venv) |
+| `src/paper_robot.py` | the Robot Trader: paper account that follows the buy list + sell plan |
+| `frontend/app/robot/page.tsx` | the Robot Trader page |
 | `src/models/opportunity_model.json` | exported model + its track record |
 | `backend/main.py` | `/api/radar`, `/api/radar/email-now`, scheduler hook |
 | `frontend/app/radar/page.tsx` | the page |
