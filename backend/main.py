@@ -340,6 +340,77 @@ def _analyze_and_save(update_type: str, is_final: int, record_reversals: bool) -
     return ok
 
 
+# ---------------------------------------------------------------------------
+# Session-aware scheduling. DSE's hours change a few times a year; the feed
+# says what today's are (src/market_clock.py, kept fresh by the price watcher).
+# ---------------------------------------------------------------------------
+_FINAL_RUNS: dict = {}      # date -> final scrapes done today (1 = final, 2 = confirmed)
+_SCAN_NOTED: dict = {}      # one "no market today" line per day
+
+
+async def scheduled_market_scan():
+    """Fires every 8 minutes; decides from today's session what this run is."""
+    from src import market_clock
+    now = datetime.now(BANGLADESH_TZ)
+    today, minute = now.strftime('%Y-%m-%d'), now.hour * 60 + now.minute
+    if not market_clock.is_trading_day(now):
+        if _SCAN_NOTED.get('off') != today:
+            _SCAN_NOTED['off'] = today
+            logger.info("⏸  No market today — scans skipped")
+        return
+    s = market_clock.session(now)
+    if minute < s['open']:
+        return
+    if minute < s['post']:                       # normal trading + the closing-price session
+        await scheduled_scraper_and_analysis(0)
+        return
+    done = _FINAL_RUNS.get(today, 0)
+    if done == 0 and minute >= s['post'] + 2:
+        _FINAL_RUNS.clear()
+        _FINAL_RUNS[today] = 1
+        await scheduled_scraper_and_analysis(1)
+    elif done == 1 and minute >= s['post'] + 40:
+        # DSE settles the day's last numbers a while after the close: read once more.
+        _FINAL_RUNS[today] = 2
+        await scheduled_scraper_and_analysis(1)
+
+
+def _day_trader_tick() -> dict:
+    """One look at the market for the day-trade desk (runs in a worker thread)."""
+    from src import day_trader
+    db = DatabaseManager()
+    try:
+        return day_trader.poll(db.engine)
+    finally:
+        db.close()
+
+
+async def _price_watcher():
+    """The day-trade desk's eyes: every 30 seconds while the market is open it
+    reads DSE's live feed (one small request, 28 stocks kept), updates the
+    1-minute bars and lets the two paper robots act. Outside market hours it
+    sleeps and makes no requests. Also keeps the session clock fresh."""
+    from src import day_trader
+    await asyncio.sleep(3)
+    first = True
+    while True:
+        delay = 60.0
+        try:
+            if first or day_trader.should_poll():
+                first = False
+                out = await asyncio.to_thread(_day_trader_tick)
+                if not out.get('ok'):
+                    logger.warning(f"day trader: {out.get('why')}")
+            delay = day_trader.next_delay()
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"day trader tick failed (non-fatal): {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+        await asyncio.sleep(delay)
+
+
 async def scheduled_scraper_and_analysis(is_final: int = 0):
     """
     Run DSE scraper and analysis.
@@ -463,39 +534,29 @@ async def lifespan(app: FastAPI):
         logger.error(f"Startup news seed failed (non-fatal): {e}")
     
     # Schedule DSE Scraper.
-    # DSE trades 10:00 AM → 2:00 PM Asia/Dhaka. Intraday scrape every 8 minutes
-    # across the session (hour 10-13, fires at :00 :08 :16 :24 :32 :40 :48 :56 →
-    # 10:00 … 13:56). Denser cadence than the old fixed 30-minute slots for a
-    # much closer view of live prices. is_final=0. Anything after the 2:05 PM
-    # final scrape is wasted, so the cadence stops here.
+    # One job fires every 8 minutes from 10:00 to 15:56 Asia/Dhaka and asks
+    # DSE's own session clock (src/market_clock.py) what to do: nothing on a
+    # closed day, an intraday scrape while the market trades (is_final=0), the
+    # FINAL scrape once the closing session is over, and one late confirmation.
+    # The old fixed times (scans to 13:56, final at 14:05) went stale when DSE
+    # moved the close to 14:20 on 7 Dec 2026 and stored wrong closing prices.
     scheduler.add_job(
-        scheduled_scraper_and_analysis,
-        CronTrigger(hour='10-13', minute='*/8', timezone=BANGLADESH_TZ),
-        args=[0],  # is_final = 0
-        id='intraday_scrape_8min',
-        name='Intraday Scrape (every 8 min, 10:00–13:56)',
+        scheduled_market_scan,
+        CronTrigger(hour='10-15', minute='*/8', timezone=BANGLADESH_TZ),
+        id='market_scan_8min',
+        name='Market scan (every 8 min, session-aware)',
         max_instances=1,         # never overlap a still-running scrape
         coalesce=True,           # if fire times were missed, run once, not a burst
         misfire_grace_time=180,  # tolerate up to 3 min of scheduler lag
         replace_existing=True
     )
 
-    # Final EOD scrape at 2:05 PM — 5 min after the 2:00 PM close, the last
-    # meaningful read of the day. Marks data final (is_final=1). No later scrape
-    # is scheduled; prices don't change once the session ends.
-    scheduler.add_job(
-        scheduled_scraper_and_analysis,
-        CronTrigger(hour=14, minute=5, timezone=BANGLADESH_TZ),
-        args=[1],  # is_final = 1
-        id='final_scrape_1405',
-        name='Final Scrape (2:05 PM)',
-        max_instances=1,
-        coalesce=True,
-        misfire_grace_time=180,
-        replace_existing=True
-    )
+    # Day-trade desk: a light price watcher for the 28 scrip-netting stocks
+    # (one small request every 30 s while the market is open; silent otherwise).
+    watcher = asyncio.create_task(_price_watcher())
 
-    # 5. SQLite -> PG backup sync at 2:30 PM BDT (post-EOD, market closed).
+    # 5. SQLite -> PG backup sync at 3:30 PM BDT — after the final scrape and its
+    # late confirmation (the close moved to 2:30 PM on 7 Dec 2026).
     async def scheduled_pg_backup_sync():
         try:
             logger.info("⏰ Starting SQLite -> PG backup sync...")
@@ -508,9 +569,9 @@ async def lifespan(app: FastAPI):
 
     scheduler.add_job(
         scheduled_pg_backup_sync,
-        CronTrigger(hour=14, minute=30, timezone=BANGLADESH_TZ),
-        id='pg_backup_sync_1430',
-        name='PG Backup Sync (2:30 PM)',
+        CronTrigger(hour=15, minute=30, timezone=BANGLADESH_TZ),
+        id='pg_backup_sync',
+        name='PG Backup Sync (3:30 PM)',
         replace_existing=True
     )
 
@@ -548,16 +609,17 @@ async def lifespan(app: FastAPI):
 
     scheduler.start()
     logger.info("Scheduler started: DSE Scraper + Weekly Fundamentals")
-    logger.info("  - 10:00 AM–1:56 PM (intraday, every 8 min)")
-    logger.info("  - 2:05 PM (FINAL)")
-    logger.info("  - Buy Radar emails ride on each scrape (10:30 brief · new buys · 1:30 closing call)")
+    logger.info("  - every 8 min while DSE trades (hours from DSE's own session clock)")
+    logger.info("  - FINAL scrape after the closing session, plus one late confirmation")
+    logger.info("  - Buy Radar emails ride on each scrape (10:30 brief · new buys · closing call in the last half hour)")
     logger.info("  - Reversal signals are emailed the moment they fire")
-    logger.info("  - Robot trader (paper) acts on each scrape: sells by the sell plan, buys at the 1:30 closing call")
-    logger.info("  - 2:30 PM (SQLite -> PG backup sync)")
+    logger.info("  - Robot trader (paper) acts on each scrape: sells by the sell plan, buys at the closing call")
+    logger.info("  - Day-trade desk (paper): watches the 28 scrip-netting stocks every 30 s, two robots act on each tick")
+    logger.info("  - 3:30 PM (SQLite -> PG backup sync)")
     logger.info("  - Saturday 8 AM (fundamentals refresh)")
 
     # Get next run times
-    for job_id in ['intraday_scrape_8min', 'final_scrape_1405', 'pg_backup_sync_1430']:
+    for job_id in ['market_scan_8min', 'pg_backup_sync']:
         job = scheduler.get_job(job_id)
         if job and job.next_run_time:
             next_run = job.next_run_time.strftime('%Y-%m-%d %H:%M:%S %Z')
@@ -567,6 +629,7 @@ async def lifespan(app: FastAPI):
     
     # Shutdown
     logger.info("🛑 DSE Sniper API shutting down...")
+    watcher.cancel()
     scheduler.shutdown()
     logger.info("✅ Scheduler stopped")
 
@@ -740,7 +803,7 @@ def health_check() -> SystemStatus:
 
         # Get next scheduled update from all 3 jobs
         next_update = None
-        job_ids = ['morning_update', 'afternoon_update', 'closing_update']
+        job_ids = ['market_scan_8min']
         next_times = []
         
         for job_id in job_ids:
@@ -753,15 +816,10 @@ def health_check() -> SystemStatus:
             next_run = min(next_times)
             next_update = next_run.strftime('%Y-%m-%d %H:%M:%S %Z')
         
-        # Determine market status (DSE trading hours: 10:00 AM - 2:30 PM)
+        # Market status from DSE's own session clock (hours change through the year).
         now = datetime.now(BANGLADESH_TZ)
-        hour = now.hour
-        minute = now.minute
-
-        if 10 <= hour < 14 or (hour == 14 and minute <= 30):
-            market_status = "OPEN"
-        else:
-            market_status = "CLOSED"
+        from src import market_clock
+        market_status = "OPEN" if market_clock.phase(now) in ('open', 'post') else "CLOSED"
 
         # Data freshness — calendar days since the newest bar. DSE trades
         # Sun–Thu, so >3 days means we've missed at least one full session
@@ -1632,7 +1690,7 @@ def _radar_after_scrape(is_final: bool) -> dict:
             logger.error(f"sell plan alert failed (non-fatal): {e}")
             sell = {'action': 'error'}
         # Robot trader: the paper account acts on this same scan (sells by the
-        # sell plan on any scan, buys once at the 1:30 PM closing call).
+        # sell plan on any scan, buys once at the closing call).
         try:
             from src import paper_robot
             robot = paper_robot.step(db.engine, res, is_final=is_final)
@@ -1658,6 +1716,8 @@ def get_radar():
         res['recent'] = radar_notifier.recent_picks(db.engine)
         res['reversals'] = radar_notifier.current_reversals(db.engine, day=res.get('as_of'))
         res['email_on'] = radar_notifier.email_configured()
+        from src import market_clock
+        res['clock'] = market_clock.public()
         return res
     except Exception as e:
         logger.error(f"radar scan failed: {e}")
@@ -1710,6 +1770,29 @@ def get_robot():
         return paper_robot.status(db.engine, res)
     except Exception as e:
         logger.error(f"robot status failed: {e}")
+        import traceback
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        db.close()
+
+
+# ---------------------------------------------------------------------------
+# Day-trade desk — scrip netting (same-day buy and sell). The 28 eligible
+# stocks, watched every 30 s, and two paper robots that trade them on every
+# tick. Engine: src/day_trader.py (fed by _price_watcher). This route only reads
+# the watcher's memory + the robots' tables; the payload is cached per tick.
+# ---------------------------------------------------------------------------
+@app.get("/api/netting")
+def get_netting():
+    """Scrip netting page: the eligible stocks with live prices, EMA 9/21, RSI
+    and day range, plus both day-trade robots (money, trades, diary)."""
+    from src import day_trader
+    db = DatabaseManager()
+    try:
+        return day_trader.status(db.engine)
+    except Exception as e:
+        logger.error(f"netting status failed: {e}")
         import traceback
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))

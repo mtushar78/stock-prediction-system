@@ -42,6 +42,7 @@ from sqlalchemy import text
 from src.opp_features import (FEATURES, WASHOUT_BREADTH, add_context, adjust_ohlc, clean_ohlc,
                               market_light, ticker_features)
 from src.opp_model import OppModel
+from src import market_clock
 
 logger = logging.getLogger(__name__)
 
@@ -70,9 +71,12 @@ STRONGEST_N = 5               # the first few on the list tested best (+4.3% vs 
 HOLD_SESSIONS = 30
 STOP_PCT = 15.0
 
-# ---- DSE session (the user's clock: 10:00 -> 14:00) ---------------------- #
-SESSION_OPEN_MIN = 10 * 60
-SESSION_LEN_MIN = 240
+# ---- DSE session: hours come from src/market_clock.py (10:00 -> 14:20 since
+# 7 Dec 2026; they change a few times a year) ------------------------------- #
+def _session(now: datetime) -> tuple:
+    """(minutes since the open, session length in minutes)."""
+    s = market_clock.session(now)
+    return now.hour * 60 + now.minute - s['open'], max(s['close'] - s['open'], 90)
 
 _model_lock = threading.Lock()
 _model: OppModel | None = None
@@ -92,31 +96,31 @@ def get_model() -> OppModel:
 def session_fraction(now: datetime | None = None) -> float:
     """Share of a normal day's VOLUME that has usually traded by `now`.
 
-    DSE volume is U-shaped: heavy first 30 minutes (~25%), slow middle (~50%
-    across 170 minutes), heavy last 40 minutes (~25%). Used to scale today's
+    DSE volume is U-shaped: heavy first 30 minutes (~25%), slow middle (~50%),
+    heavy last 40 minutes (~25%). Used to scale today's
     partial volume up to a full-day estimate so intraday volume features mean
     the same thing they meant in training (which used full days).
     """
     now = now or datetime.now(BD_TZ)
-    m = now.hour * 60 + now.minute - SESSION_OPEN_MIN
+    m, length = _session(now)
     if m <= 0:
         return 0.0
-    if m >= SESSION_LEN_MIN:
+    if m >= length:
         return 1.0
     if m <= 30:
         f = 0.25 * m / 30.0
-    elif m <= 200:
-        f = 0.25 + 0.50 * (m - 30) / 170.0
+    elif m <= length - 40:
+        f = 0.25 + 0.50 * (m - 30) / (length - 70.0)
     else:
-        f = 0.75 + 0.25 * (m - 200) / 40.0
+        f = 0.75 + 0.25 * (m - (length - 40)) / 40.0
     return float(min(1.0, max(f, 0.0)))
 
 
 def session_progress(now: datetime | None = None) -> float:
-    """Share of the session's TIME elapsed (0 before 10:00, 1 after 14:00)."""
+    """Share of the session's TIME elapsed (0 before the open, 1 after the close)."""
     now = now or datetime.now(BD_TZ)
-    m = now.hour * 60 + now.minute - SESSION_OPEN_MIN
-    return float(min(1.0, max(0.0, m / SESSION_LEN_MIN)))
+    m, length = _session(now)
+    return float(min(1.0, max(0.0, m / length)))
 
 
 # ------------------------------------------------------------------------- #

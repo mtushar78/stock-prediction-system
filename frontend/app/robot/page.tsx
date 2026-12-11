@@ -5,7 +5,7 @@
  *
  * A paper account (pretend money, real DSE prices) that follows the app's own
  * advice with nobody touching it: it buys from the Buy Radar list at the
- * 1:30 PM closing call and sells by the sell plan. The page shows everything —
+ * closing call (the last half hour of trading) and sells by the sell plan. The page shows everything —
  * the money, what it holds and why, every closed trade, and a plain-words diary.
  *
  * Reads /api/robot (src/paper_robot.py). The robot trades on the server after
@@ -14,7 +14,8 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { Bot, RefreshCw, ChevronDown, ChevronRight } from 'lucide-react';
+import Link from 'next/link';
+import { Bot, RefreshCw, ChevronDown, ChevronRight, Zap } from 'lucide-react';
 import FullAnalysisModal from '../components/FullAnalysisModal';
 import { niceDate } from '../components/sellPlan';
 
@@ -75,6 +76,7 @@ interface RobotResponse {
   rules: {
     slots: number; max_new_per_day: number; max_per_sector: number; fee_pct: number; round_trip_pct: number;
     hold_sessions: number; hold_max: number; stop_pct: number; red_run: number; stretch_pct: number;
+    closing_call?: string; window?: string;
   };
   expect: {
     win: number | null; avg: number | null; avg_win: number | null; avg_loss: number | null;
@@ -214,6 +216,7 @@ export default function RobotPage() {
   const s = data?.stats;
   const nx = data?.next;
   const r = data?.rules;
+  const call = r?.closing_call ?? '1:50 PM';          // DSE's hours change; the server says when
 
   const diaryDays = useMemo(() => {
     // Newest day first; inside a day, in the order things happened.
@@ -292,8 +295,8 @@ export default function RobotPage() {
             </div>
             <div className="text-[11px] text-gray-500 mt-0.5">
               {nx.done_today ? 'Done for today. It still checks every stop until the close.'
-                : nx.live ? 'What it would do if the 1:30 PM prices look like they do now. It can still change.'
-                : 'Based on the last close. The real decision uses the prices at 1:30 PM.'}
+                : nx.live ? `What it would do if the ${call} prices look like they do now. It can still change.`
+                : `Based on the last close. The real decision uses the prices at ${call}.`}
             </div>
             <div className="mt-3 grid gap-3 md:grid-cols-2 text-sm">
               <div>
@@ -368,7 +371,7 @@ export default function RobotPage() {
             <h2 className="text-lg font-bold text-gray-200 mb-2">Holding now <span className="text-gray-500 font-normal text-sm">({data.positions.length})</span></h2>
             {data.positions.length === 0 ? (
               <div className="bg-gray-800/40 border border-gray-700 rounded-lg p-5 text-sm text-gray-400">
-                Nothing yet — all {tk(a.cash)} is in cash. It buys at the next 1:30 PM closing call on a 🟢 day.
+                Nothing yet — all {tk(a.cash)} is in cash. It buys at the next {call} closing call on a 🟢 day.
               </div>
             ) : (
               <div className="overflow-x-auto bg-gray-800/40 border border-gray-700 rounded-lg">
@@ -597,7 +600,7 @@ export default function RobotPage() {
               <div className="bg-gray-800/40 border border-gray-700 rounded-lg p-4 text-sm">
                 <div className="font-bold text-gray-200 mb-2">How the robot thinks</div>
                 <ul className="space-y-1.5 text-gray-300 text-xs leading-relaxed">
-                  <li>🕐 <b>Decides once a day</b>, at the 1:30 PM closing call.</li>
+                  <li>🕐 <b>Decides once a day</b>, at the {call} closing call. It checks every stop all day.</li>
                   <li>🟢 <b>Buys only on green days</b>, from the Buy Radar list, top first.</li>
                   <li>⚖️ <b>{r.slots} equal slots</b> — each buy is 1/{r.slots} of its worth.</li>
                   <li>⏳ <b>Holds about {r.hold_sessions} trading days.</b> Still strong on that day? It gets 5 more (max {r.hold_max}).</li>
@@ -611,6 +614,13 @@ export default function RobotPage() {
                   and at most {r.max_per_sector} stocks in one sector.
                 </div>
               </div>
+
+              <Link href="/netting" className="block bg-orange-950/20 border border-orange-700/60 hover:border-orange-500 rounded-lg p-4 text-sm transition">
+                <div className="font-bold text-orange-200 flex items-center gap-1.5"><Zap className="w-4 h-4" /> Day-trade robots</div>
+                <div className="text-xs text-gray-400 mt-1 leading-relaxed">
+                  Two more robots buy and sell the 28 scrip-netting stocks inside one day, watching prices every 30 seconds. See them on the Scrip Netting page →
+                </div>
+              </Link>
 
               <div className="bg-gray-800/40 border border-gray-700 rounded-lg p-4 text-sm">
                 <div className="font-bold text-gray-200 mb-2">What to expect <span className="text-gray-500 font-normal text-xs">— from the {testYears(data.expect.period)} test</span></div>

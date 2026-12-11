@@ -1,6 +1,7 @@
 """Buy Radar emails — tells the owner what to buy, and when the list changes.
 
-DSE trades 10:00 -> 14:00. The radar is rescanned after every 8-minute scrape,
+DSE's hours come from src/market_clock.py (10:00 -> 14:20 since 7 Dec 2026).
+The radar is rescanned after every 8-minute scrape,
 and this module decides whether that scan is worth an email:
 
   MORNING BRIEF   first scan at/after 10:30 — the opening half hour has settled.
@@ -12,10 +13,11 @@ and this module decides whether that scan is worth an email:
                   one email; emails are at least 30 minutes apart.
   LIGHT CHANGE    the market light flips (e.g. GREEN -> RED = stop buying) and
                   holds for two scans.
-  CLOSING CALL    first scan at/after 13:30 — the list to act on. The model was
+  CLOSING CALL    first scan in the last half hour (market_clock.closing_call_min,
+                  ~13:50) — the list to act on. The model was
                   trained on closing prices, and buying near the close was the
                   best-tested entry.
-  AFTER CLOSE     only if the final 14:05 prices put a brand-new name on the
+  AFTER CLOSE     only if the final prices put a brand-new name on the
                   buy list (for tomorrow morning).
   REVERSAL SIGNAL the dashboard's reversal signal (deeply oversold + first green
                   day on volume) fires on a stock. Sent IMMEDIATELY — no waiting
@@ -43,13 +45,14 @@ import pytz
 import requests
 from sqlalchemy import text
 
+from src import market_clock
+
 logger = logging.getLogger(__name__)
 
 BD_TZ = pytz.timezone('Asia/Dhaka')
 RESEND_URL = 'https://api.resend.com/emails'
 
 MORNING_MIN = 10 * 60 + 30
-CLOSING_MIN = 13 * 60 + 30
 CONFIRM_SCANS = 2
 MIN_GAP_MIN = 30
 # An intraday newcomer must clear the score bar by this margin before it earns
@@ -258,7 +261,7 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
         head = f"Morning brief · {clock}"
         subject = f"{dot} Buy Radar {clock} — {gist}"
         lead = ("Early look — the opening half hour has settled. "
-                "The <b>closing call (~1:35 PM)</b> is the one to act on.")
+                f"The <b>closing call (~{market_clock.call_text()})</b> is the one to act on.")
     elif kind == 'update':
         head = f"New on the buy list · {clock}"
         subject = f"{dot} {len(new)} new to buy {clock} — {_name_list(new)}"
@@ -376,7 +379,7 @@ def build_email(result: dict, kind: str, ctx: dict | None = None) -> tuple:
         ("Put the same amount in each one you buy. Can't buy them all? Start from the top."
          if buy_on else "No new buys until the light is green and a stock clears the bar."),
         "These are mostly small stocks — keep each buy small next to its daily trading.",
-        "Best time to buy: 1:30–2:00 PM, or the next morning.",
+        f"Best time to buy: {market_clock.window_text()}, or the next morning.",
         "Hold about 30 trading days (6 weeks). Let winners run.",
         "Sell early only if the price falls to the stop (−15%).",
         "Add each buy on the dashboard — it tracks the sell date, target and stop, and emails you.",
@@ -547,7 +550,7 @@ def build_reversal_email(items: list, ctx: dict) -> tuple:
     notes = []
     if not final:
         notes.append("This is a LIVE signal. It only counts if the stock is still green at the close — "
-                     "the closing call (~1:35 PM) will say which are still on.")
+                     f"the closing call (~{market_clock.call_text()}) will say which are still on.")
     b = season.get('breadth_pct')
     if b is not None:
         notes.append(f"Market breadth is {b:.0f}%. " + (
@@ -653,7 +656,7 @@ def process_scan(engine, result: dict, is_final: bool = False, now: datetime | N
         fresh = [t for t in names if t not in emailed]
         if light == 'GREEN' and fresh and st['kinds'] and 'afterclose' not in st['kinds']:
             kind, ctx['new'] = 'afterclose', fresh
-    elif minute >= CLOSING_MIN:
+    elif minute >= market_clock.closing_call_min(now):
         if 'closing' not in st['kinds']:
             kind = 'closing'
             ctx['rev_on'] = [t for t in st['reversals'] if t in st['rev_now']]

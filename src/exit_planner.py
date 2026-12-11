@@ -51,6 +51,7 @@ import pandas as pd
 import pytz
 from sqlalchemy import bindparam, text
 
+from src import market_clock
 from src.opp_features import adjust_ohlc, clean_ohlc
 
 logger = logging.getLogger(__name__)
@@ -72,7 +73,6 @@ RED_RUN = 10               # RED closes in a row that end the plan
 TAG_WINDOW_DAYS = 7        # a signal this many calendar days before the buy tags it
 FRESH_SESSIONS = 5         # an event stays in the dashboard banner this long
 LIGHT_BACKFILL = 260       # sessions of market light kept for the replay
-CLOSING_MIN = 13 * 60 + 30
 MAX_TRIES = 3              # email attempts per event
 
 _SETUP_LABEL = {'REVERSAL': 'Reversal buy', 'RADAR': 'Buy Radar pick', 'OWN': 'Your pick'}
@@ -671,7 +671,7 @@ def _events(plan: dict, minute: int) -> list:
     else:
         if plan['armed_on']:
             ev.append((f"armed:{plan['armed_on']}", plan['armed_on'], 'warn', 'TARGET REACHED', plan['reason']))
-        if plan['code'] == 'DATE_TODAY' and minute >= CLOSING_MIN:
+        if plan['code'] == 'DATE_TODAY' and minute >= market_clock.closing_call_min():
             sell = plan['decide'] == 'sell'
             ev.append((f"due:{plan['as_of']}", plan['as_of'], 'sell' if sell else 'info',
                        'SELL BEFORE THE CLOSE' if sell else 'HOLD DATE MOVING', plan['reason']))
@@ -729,7 +729,7 @@ def build_email(items: list, as_of: str) -> tuple:
 </div>
 <div style="border:1px solid #e5e7eb;border-top:0;border-radius:0 0 8px 8px;padding:14px 16px">
   <table style="width:100%;border-collapse:collapse;border:1px solid #e5e7eb">{''.join(rows)}</table>
-  <p style="margin:12px 0 0;font-size:12px;color:#6b7280">Best time to sell: 1:30–2:00 PM, or the next morning. Mark it sold on the dashboard so the plan stops tracking it.</p>
+  <p style="margin:12px 0 0;font-size:12px;color:#6b7280">Best time to sell: {market_clock.window_text()}, or the next morning. Mark it sold on the dashboard so the plan stops tracking it.</p>
   <p style="margin:14px 0 0"><a href="{app_url}/" style="background:#111827;color:#fff;text-decoration:none;padding:8px 14px;border-radius:6px;font-size:13px">Open my holdings</a></p>
   <p style="margin:12px 0 0;font-size:11px;color:#9ca3af">Not financial advice — a tested plan, not a guarantee.</p>
 </div></div>"""
@@ -793,7 +793,7 @@ def process_alerts(engine, now: datetime | None = None, dry_run: bool = False) -
                 if first_sight and tone != 'mine' and ev_date < today:
                     sent[key] = {'at': now.isoformat(timespec='seconds'), 'ok': True, 'silent': True}
                     continue
-                # The 1:30 PM call already said it; the close confirmed it.
+                # The closing call already said it; the close confirmed it.
                 due = sent.get(f"due:{ev_date}") or {}
                 if due.get('ok') and ((key.startswith('end:DATE:') and due.get('v') == 'sell')
                                       or (key.startswith('ext:') and due.get('v') == 'extend')):

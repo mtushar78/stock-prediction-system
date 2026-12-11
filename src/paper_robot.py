@@ -4,8 +4,9 @@ It starts with 20,000 Tk of pretend money and uses real DSE prices. Nothing in
 this file places an order. It exists so the owner can WATCH the app's rules
 being followed, day after day, and see what they really do to the money.
 
-Once a market day, at the 1:30 PM closing call (the same scan the Buy Radar
-email calls "the list to act on"):
+Once a market day, at the closing call — the first scan in the last half hour
+of trading (~1:50 PM; src/market_clock.py), the same scan the Buy Radar email
+calls "the list to act on":
 
   SELL   every holding whose sell plan (src/exit_planner.py) says sell: stop,
          hold date, target, or 10 RED market days. The stop is also checked on
@@ -37,7 +38,7 @@ import pandas as pd
 import pytz
 from sqlalchemy import bindparam, text
 
-from src import exit_planner
+from src import exit_planner, market_clock
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,6 @@ MAX_NEW_PER_DAY = 3        # housekeeping (not backtested): spread the entry dat
 MAX_PER_SECTOR = 3         # housekeeping (not backtested): the Radar's one-sector warning
 FEE = 0.005                # per side: 0.4% commission + 0.1% slippage = the 1% round trip in every backtest
 MIN_FILL = 0.5             # skip a buy that cannot fill at least half a slot
-CLOSING_MIN = 13 * 60 + 30 # the closing call
 
 SELL_LABEL = {'STOP': 'Stop hit', 'TARGET': 'Target hit', 'TARGET_DONE': 'Target done',
               'DATE': 'Hold date reached', 'MARKET': 'Market stayed RED'}
@@ -147,7 +147,7 @@ def account(engine, now: datetime | None = None) -> dict:
         if made.rowcount == 1:
             _log(cx, now.strftime('%Y-%m-%d'), now.strftime('%H:%M'), 'START', None,
                  f"Robot switched on with {_tk(START_CASH)} of pretend money. It decides once a market day, "
-                 f"at the 1:30 PM closing call.")
+                 f"at the closing call (about {market_clock.call_text(now)}).")
             logger.info(f"robot trader: account created with {START_CASH:,.0f} Tk")
         row = cx.execute(text(
             "SELECT start_cash, cash, started_on, created_at FROM robot_account WHERE id = 1")).fetchone()
@@ -454,7 +454,7 @@ def _step(engine, result, now, is_final, force_close) -> dict:
     plan_day, plan_final = exit_planner._latest(engine)
     day_closed = bool(is_final or (plan_final and plan_day == as_of))
     live = not day_closed                 # prices still moving -> an order could fill
-    closing = live and minute >= CLOSING_MIN
+    closing = live and minute >= market_clock.closing_call_min(now)
     if force_close:
         live = closing = True
 
@@ -560,7 +560,7 @@ def _step(engine, result, now, is_final, force_close) -> dict:
     if day_closed and not force_close:
         late_start = str(acct.get('created_at') or '')[:10] == today and not st['buy_round']
         if not st['buy_round'] and not late_start:
-            note('missed', 'NOTE', None, "No live prices after 1:30 PM today, so the robot did not trade.")
+            note('missed', 'NOTE', None, f"No live prices after {market_clock.call_text(now)} today, so the robot did not trade.")
         chg = (equity / acct['start_cash'] - 1.0) * 100.0
         note('eod', 'NOTE', None,
              f"Day end: worth {_tk(equity)} ({chg:+.1f}% since the start). Cash {_tk(cash)}, "
@@ -584,12 +584,13 @@ def _next_move(result: dict | None, opens: list, plans: dict, bars: dict, cash: 
     today, minute = now.strftime('%Y-%m-%d'), now.hour * 60 + now.minute
     live = bool(as_of == today and not day_final)
     done_today = bool(st.get('buy_round')) and as_of == today
+    call_min, call = market_clock.closing_call_min(now), market_clock.call_text(now)
     if live and not done_today:
-        when = 'today at 1:30 PM' if minute < CLOSING_MIN else 'on the next scan'
-    elif (as_of or '') < today and now.weekday() not in (4, 5) and minute < CLOSING_MIN:
-        when = 'today at 1:30 PM'                           # a market day that has not opened yet
+        when = f"today at {call}" if minute < call_min else 'on the next scan'
+    elif (as_of or '') < today and market_clock.is_trading_day(now) and minute < call_min:
+        when = f"today at {call}"                          # a market day that has not opened yet
     else:
-        when = 'next market day at 1:30 PM'
+        when = f"next market day at {call}"
     light = ((result or {}).get('light') or {}).get('state')
     sells, watch = [], []
     for p in opens:
@@ -756,6 +757,7 @@ def status(engine, result: dict | None = None, now: datetime | None = None) -> d
             'hold_sessions': exit_planner.HOLD_TREND, 'hold_max': exit_planner.HOLD_MAX,
             'stop_pct': exit_planner.STOP_TREND, 'red_run': exit_planner.RED_RUN,
             'stretch_pct': exit_planner.STRETCH,
+            'closing_call': market_clock.call_text(now), 'window': market_clock.window_text(now),
         },
         'expect': {
             'win': (tr.get('buys') or {}).get('win'), 'avg': (tr.get('buys') or {}).get('avg'),

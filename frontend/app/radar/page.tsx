@@ -96,6 +96,8 @@ interface RadarResponse {
   stocks: Stock[];
   counts: { buyable: number; scanned: number; buy_grade: number; coil: number; rebound: number; momentum: number };
   rules: { hold_sessions: number; stop_pct: number; hold_until: string; buy_min_score: number; buy_min_pwin_pct: number };
+  /** DSE's hours today (they change through the year): closing call and the last-half-hour window. */
+  clock?: { closing_call: string; window: string; close: string };
   track_record: TrackRecord | null;
   model: { trained_through: string | null };
   recent: RecentDay[];
@@ -275,7 +277,7 @@ function RadarInner() {
               as of {data.as_of}
               {data.intraday && (
                 <span className="ml-2 text-[10px] bg-red-600 text-white px-1.5 py-0.5 rounded font-bold align-middle"
-                  title="Session in progress — the list can still change. The closing call (~1:35 PM) is the one to act on.">
+                  title={`Session in progress — the list can still change. The closing call (~${data.clock?.closing_call ?? '1:50 PM'}) is the one to act on.`}>
                   LIVE {data.session_progress != null ? `${Math.round(data.session_progress * 100)}%` : ''}
                 </span>
               )}
@@ -410,7 +412,7 @@ function RadarInner() {
               <ul className="space-y-1.5 text-gray-300 text-xs leading-relaxed">
                 <li>🟢 <b>Buy only on green days</b>, and only stocks on the buy list.</li>
                 <li>⚖️ <b>Same amount in each.</b> Can&apos;t buy them all? Start from the top.</li>
-                <li>🕐 <b>Best time: 1:30–2:00 PM</b> (the closing call), or the next morning.</li>
+                <li>🕐 <b>Best time: {data.clock?.window ?? '1:50–2:20 PM'}</b> (the closing call), or the next morning.</li>
                 <li>⏳ <b>Hold about {data.rules.hold_sessions} trading days</b> (~6 weeks). Let winners run.</li>
                 <li>🛑 <b>Sell early only at the stop</b> (−{data.rules.stop_pct}%).</li>
                 <li>📅 <b>Add each buy on the dashboard.</b> It tracks the sell date, target and stop, and emails you.</li>

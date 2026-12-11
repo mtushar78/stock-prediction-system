@@ -11,7 +11,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
   TrendingUp,
@@ -20,6 +20,7 @@ import {
   Landmark,
   Radar,
   Bot,
+  Zap,
   Calculator,
   Settings,
   LogOut,
@@ -48,6 +49,8 @@ const NAV: NavItem[] = [
   { href: '/radar', label: 'Buy Radar', icon: Crosshair, active: 'bg-emerald-600 text-white border-emerald-500' },
   // Robot = a paper account that follows the Buy Radar + sell plan by itself.
   { href: '/robot', label: 'Robot', icon: Bot, active: 'bg-cyan-600 text-white border-cyan-500' },
+  // Scrip Netting = the 28 same-day-trade stocks, live, plus two day-trade paper robots.
+  { href: '/netting', label: 'Scrip Netting', icon: Zap, active: 'bg-orange-600 text-white border-orange-500' },
   { href: '/long-term', label: 'Long-Term', icon: Landmark, active: 'bg-emerald-700 text-white border-emerald-600' },
   { href: '/news', label: 'News & Rumors', icon: Radar, active: 'bg-amber-600 text-white border-amber-500' },
   { href: '/analyze', label: 'Manual Analyze', icon: Calculator, active: 'bg-blue-600 text-white border-blue-500' },
@@ -63,6 +66,12 @@ export default function NavBar() {
   const pathname = usePathname();
   const { user, isAdmin, logout } = useAuth();
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const activeRef = useRef<HTMLAnchorElement | null>(null);
+
+  // The menu scrolls sideways when it does not fit: keep the current page's pill in view.
+  useEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [pathname]);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,6 +111,7 @@ export default function NavBar() {
               <Link
                 key={item.href}
                 href={item.href}
+                ref={activeNow ? activeRef : undefined}
                 aria-current={activeNow ? 'page' : undefined}
                 className={`px-3 py-1.5 rounded-md border text-sm whitespace-nowrap flex items-center gap-1.5 transition ${
                   activeNow

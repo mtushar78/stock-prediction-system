@@ -98,7 +98,7 @@ A holding kept past its plan shows **PAST PLAN**: the tested edge is over.
 
 Owners can also set **their own sell date** per holding (🔔). Dashboard banner
 + one email per event: stop hit, target reached / done, hold date (at the
-1:30 PM scan: "sell before the close" or "date moved"), market exit, own date.
+closing-call scan: "sell before the close" or "date moved"), market exit, own date.
 
 ## 3. Results (walk-forward, 2018–2026, after 1% costs)
 
@@ -137,15 +137,25 @@ lost money in 2018, 2022 and 2024 (5 slots also in 2019 and 2020, 10 slots in
 ## 4. Emails (`src/radar_notifier.py`)
 
 Sent through Resend (`RESEND_API_KEY`, `RADAR_EMAIL_TO`, optional `APP_URL` in
-`.env`). The radar is rescanned after every 8-minute scrape (10:00–14:00).
+`.env`). The radar is rescanned after every 8-minute scrape while the market
+is open.
+
+**Hours come from DSE, not from the code.** `src/market_clock.py` reads the
+session block of DSE's live feed (open, close, end of the closing-price
+session, trading day or not). Since 7 Dec 2026 DSE trades 10:00–14:20 with a
+closing-price session to 14:30. The **closing call** is the first scan in the
+last 32 minutes (13:48, shown as "1:50 PM"); final prices are stored at the
+first scan after the closing-price session (14:32) and confirmed ~40 minutes
+later. Nothing runs on a closed day. If DSE moves the hours again, everything
+follows by itself.
 
 | Email | When |
 |---|---|
 | Morning brief | first scan ≥ 10:30 — light + the whole buy list |
 | New buys | names not yet emailed join the list, clear the bar by 2 points, and hold for 2 scans; ≥ 30 min apart |
 | Light change | the light flips and holds for 2 scans |
-| Closing call | first scan ≥ 13:30 — **the list to act on** |
-| After close | only if the 14:05 final prices add a new name |
+| Closing call | first scan in the last 32 minutes (13:48 now) — **the list to act on** |
+| After close | only if the final prices (14:32) add a new name |
 | 🚨 Reversal signal | **immediately** when the dashboard reversal signal fires — once per stock per day |
 | 🔴 Sell plan | a holding's stop / target / hold date / market exit fires, or the owner's own sell date arrives — once per event, to that holding's owner |
 
@@ -161,7 +171,7 @@ own advice, and a way to watch the rules being applied.
 
 | | Rule |
 |---|---|
-| When | Once a market day, at the first scan ≥ 1:30 PM (the closing call). |
+| When | Once a market day, at the closing call (13:48 now; follows DSE's hours). |
 | Buy | GREEN days only, from the buy list, best first. 10 equal slots (1/10 of the account's worth each). Never re-buys a held name. |
 | Sell | The sell plan above, replayed for each holding. Stops are checked on every scan; a plan that ended at yesterday's close is sold at the first scan of the next session. |
 | T+2 | A buy on day D can be sold from D+2. |
@@ -176,7 +186,43 @@ Tables: `robot_account`, `robot_positions` (one row per round trip),
 runs inside `_radar_after_scrape`; `/api/robot` only reads. Every write is
 guarded, so a restart or a repeated scan cannot trade twice.
 
-## 6. Files
+## 6. Scrip Netting desk (`/netting`, `src/day_trader.py`)
+
+DSE plans same-day buy and sell ("scrip netting") from 17 Dec 2026 for 28 of
+the DS30 stocks (POWERGRID and LANKABAFIN are left out). The page shows only
+those 28, live, and two paper robots that day-trade them.
+
+**How it watches.** Not a cron. One asyncio task (`_price_watcher` in
+`backend/main.py`) asks DSE's live feed every 30 seconds while the market is
+open and sleeps otherwise. It is plain Python — no pandas, no model: 28
+stocks in memory, 1-minute bars saved to `day_bars`, 5-minute bars in memory
+for EMA 9 / EMA 21 / RSI 14. One tick costs a 20 KB download and a few
+milliseconds. `/api/netting` only reads, and the payload is cached per tick.
+
+| Robot | Buys | Sells |
+|---|---|---|
+| 🧲 Dip buyer (`DIP`) | a stock 4% or more below yesterday's close, 10:05–13:50 | in the last 6 minutes of trading; no target, no stop |
+| 📈 Trend rider (`TREND`) | EMA 9 crosses above EMA 21 on 5-minute bars, RSI 50–75, volume 1.5× usual, price above the day's average, stock usually moves ≥ 2% a day; 10:20–13:35; at most 3 a day | +3% target, −1.5% stop, or EMA 9 back under EMA 21; else in the last 6 minutes |
+
+Both: 20,000 Tk of pretend money, 4 equal slots, 0.5% each way, one trade per
+stock per day, fills at the last traded price seen, never short. A position
+that cannot be sold (stock locked at its lower limit) is sold after
+settlement, two sessions later. Trades before 17 Dec are marked practice.
+
+**Honest status: no tested edge.** `netting_study.py` (daily bars, 28 stocks,
+2018→Dec 2026, 1% round trip): the median day range is ~2%; buying a 4% dip
+and selling at the close lost 0.35% a trade (34% won); buying a stock already
+up 2% lost 1.5% (20% won); even buying the exact low and selling the exact
+high made only +1.4%. No filter or year turned it positive. The robots are an
+experiment and the page says so. The Trend rider's rule comes from a video
+and has **never** been backtested — there was no intraday history. `day_bars`
+now collects it; test the rules on it once a few weeks exist.
+
+Tables: `day_bars`, `day_account`, `day_trades`, `day_days`, `day_log`.
+To revisit: the list of 28 can change; T+1 settlement is planned for
+4 Jan 2027 (the "sold after 2 sessions" rule then becomes 1).
+
+## 7. Files
 
 | File | Role |
 |---|---|
@@ -188,6 +234,10 @@ guarded, so a restart or a repeated scan cannot trade twice.
 | `exit_plan_study.py` | the exit backtest behind the sell plan (research venv) |
 | `src/paper_robot.py` | the Robot Trader: paper account that follows the buy list + sell plan |
 | `frontend/app/robot/page.tsx` | the Robot Trader page |
+| `src/market_clock.py` | DSE's session clock, read from the live feed (hours, trading day, closing call) |
+| `src/day_trader.py` | Scrip Netting desk: price watcher state, 1-minute bars, the two day-trade robots |
+| `frontend/app/netting/page.tsx` | the Scrip Netting page |
+| `netting_study.py` | the same-day-trading study behind the page's warning box |
 | `src/models/opportunity_model.json` | exported model + its track record |
 | `backend/main.py` | `/api/radar`, `/api/radar/email-now`, scheduler hook |
 | `frontend/app/radar/page.tsx` | the page |
