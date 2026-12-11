@@ -134,6 +134,65 @@ def _ensure_pg_schema(pg_conn) -> None:
     pg_conn.commit()
 
 
+def _pg_type(sqlite_type: str) -> str:
+    t = (sqlite_type or '').upper()
+    if 'INT' in t:
+        return 'BIGINT'
+    if any(k in t for k in ('REAL', 'FLOA', 'DOUB', 'NUM', 'DEC')):
+        return 'DOUBLE PRECISION'
+    return 'TEXT'
+
+
+def _add_missing_columns(sqlite_conn, pg_conn, table: str) -> list[str]:
+    """Add to the PG table every column the SQLite table has gained since.
+
+    The SQLite schema grows by ALTER TABLE (e.g. fundamentals.sponsor_pct);
+    without this the first new column makes every backup fail and roll back.
+    """
+    cur = sqlite_conn.cursor()
+    cur.execute(f"PRAGMA table_info({table})")
+    wanted = [(r[1], r[2]) for r in cur.fetchall()]
+    pg_cur = pg_conn.cursor()
+    pg_cur.execute(
+        "SELECT column_name FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = %s", (table,))
+    have = {r[0].lower() for r in pg_cur.fetchall()}
+    added = []
+    for name, typ in wanted:
+        if name.lower() not in have:
+            pg_cur.execute(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "{name}" {_pg_type(typ)}')
+            added.append(name)
+    if added:
+        logger.info(f"PG backup: added columns to {table}: {', '.join(added)}")
+    return added
+
+
+def _align_portfolio_key(sqlite_conn, pg_conn) -> None:
+    """portfolio became per-user (key = user_id + ticker). Give the PG copy the
+    same key, or two users holding one stock would break the backup. The table
+    is mirrored (emptied and refilled) right after, so emptying it here is safe."""
+    cur = sqlite_conn.cursor()
+    cur.execute("PRAGMA table_info(portfolio)")
+    want = [r[1] for r in sorted((r for r in cur.fetchall() if r[5]), key=lambda r: r[5])]
+    pg_cur = pg_conn.cursor()
+    pg_cur.execute("""
+        SELECT c.conname, array_agg(a.attname ORDER BY k.ord)
+        FROM pg_constraint c
+        JOIN unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
+        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+        WHERE c.conrelid = 'portfolio'::regclass AND c.contype = 'p'
+        GROUP BY c.conname
+    """)
+    row = pg_cur.fetchone()
+    if not want or (row and list(row[1]) == want):
+        return
+    pg_cur.execute("DELETE FROM portfolio")
+    if row:
+        pg_cur.execute(f'ALTER TABLE portfolio DROP CONSTRAINT "{row[0]}"')
+    pg_cur.execute(f"ALTER TABLE portfolio ADD PRIMARY KEY ({', '.join(want)})")
+    logger.info(f"PG backup: portfolio key is now ({', '.join(want)})")
+
+
 def _table_columns(sqlite_conn, table: str) -> list[str]:
     cur = sqlite_conn.cursor()
     cur.execute(f"PRAGMA table_info({table})")
@@ -271,6 +330,9 @@ def sync_sqlite_to_pg(lookback_days: int = STOCK_DATA_LOOKBACK_DAYS) -> dict:
     counts: dict[str, int] = {}
     try:
         _ensure_pg_schema(pg_conn)
+        for _t in ('stock_data', 'metadata', 'fundamentals', 'portfolio', 'purchase_history'):
+            _add_missing_columns(sqlite_conn, pg_conn, _t)
+        _align_portfolio_key(sqlite_conn, pg_conn)
 
         counts['stock_data'] = _sync_stock_data(
             sqlite_conn, pg_conn, lookback_days=lookback_days,
