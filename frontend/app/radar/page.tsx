@@ -202,17 +202,25 @@ function RadarInner() {
   // `silent` = a background poll: refresh without the spinner or clobbering a
   // visible error. The backend caches on a data fingerprint, so between scrapes
   // these polls are a cheap cache hit.
-  const load = async (silent: boolean) => {
+  // A failed visible load retries itself (5 s, 10 s, 20 s) — e.g. the backend
+  // restarting on a deploy — instead of showing the error until the next poll.
+  const load = async (silent: boolean, attempt = 0) => {
     try {
       const res = await axios.get<RadarResponse>(`${API_URL}/api/radar`, { timeout: 45000 });
       setData(res.data);
       setError(null);                 // a background poll that works also clears an old error
       setLoading(false);
     } catch {
-      if (!silent) setError('Could not load the Buy Radar.');
-    } finally {
-      if (!silent) setLoading(false);
+      if (!silent) {
+        if (attempt < 3) {
+          setError('Could not load the Buy Radar — trying again…');
+          setTimeout(() => void load(false, attempt + 1), 5000 * 2 ** attempt);
+          return;
+        }
+        setError('Could not load the Buy Radar.');
+      }
     }
+    if (!silent) setLoading(false);
   };
   const refresh = () => { setLoading(true); setError(null); void load(false); };
 
