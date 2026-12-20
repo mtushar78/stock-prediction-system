@@ -204,9 +204,10 @@ function RadarInner() {
   // these polls are a cheap cache hit.
   const load = async (silent: boolean) => {
     try {
-      const res = await axios.get<RadarResponse>(`${API_URL}/api/radar`);
+      const res = await axios.get<RadarResponse>(`${API_URL}/api/radar`, { timeout: 45000 });
       setData(res.data);
-      if (!silent) setError(null);
+      setError(null);                 // a background poll that works also clears an old error
+      setLoading(false);
     } catch {
       if (!silent) setError('Could not load the Buy Radar.');
     } finally {

@@ -198,8 +198,13 @@ def _upsert_light(engine, rows: list, as_of: str, day_final: bool) -> None:
                     for d, s in rows if d <= as_of])
 
 
-def sync_light(engine, radar_result: dict | None = None) -> None:
+def sync_light(engine, radar_result: dict | None = None, wait: bool = True) -> None:
     """Keep market_light_log current.
+
+    wait=False (page requests): never queue behind the scrape job's sync and
+    never run the heavy light_history() rebuild inside a request — if the lock
+    is busy, the job is already doing the work, so the page reads what is
+    stored. Holdings used to hang on "loading" while the job held this lock.
 
     After every scrape the caller passes the fresh Buy Radar scan (its 30-day
     light history costs nothing extra). Anything still missing in the last 70
@@ -211,7 +216,9 @@ def sync_light(engine, radar_result: dict | None = None) -> None:
     if not as_of:
         return
     key = (as_of, day_final)
-    with _LIGHT_LOCK:
+    if not _LIGHT_LOCK.acquire(blocking=wait):
+        return
+    try:
         if radar_result and (radar_result.get('light') or {}).get('history'):
             src_final = bool(radar_result.get('is_final'))
             _upsert_light(engine, [(h['date'], h['state']) for h in radar_result['light']['history']],
@@ -224,6 +231,8 @@ def sync_light(engine, radar_result: dict | None = None) -> None:
                                  engine, params={'c': need[0] if need else as_of})
         got = {str(d)[:10]: int(f or 0) for d, f in zip(have['date'], have['is_final'])}
         missing = [d for d in need if d not in got or (d == as_of and day_final and not got[d])]
+        if missing and not wait:
+            return                                  # leave the rebuild to the scrape job
         if missing and _LIGHT_STATE['tried'] != key:
             _LIGHT_STATE['tried'] = key
             try:
@@ -234,6 +243,8 @@ def sync_light(engine, radar_result: dict | None = None) -> None:
             except Exception as e:
                 logger.error(f"sell plan: market light rebuild failed: {e}")
         _LIGHT_STATE['ok'] = key
+    finally:
+        _LIGHT_LOCK.release()
 
 
 def _light_maps(engine, start: str) -> tuple:

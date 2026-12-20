@@ -714,7 +714,7 @@ def _trend_check(st: _Stock, q: dict) -> tuple:
     """(ok, why list, first failing reason) for a fresh up-cross."""
     ind, why = st.ind, []
     pct = _pct(q)
-    vwap = (q['val'] * 1e6 / q['vol']) if q['vol'] > 0 else None
+    vwap = (q['val'] * 1e6 / q['vol']) if q['vol'] > 0 and q['val'] > 0 else None
     rsi, volx = ind.get('rsi'), ind.get('vol_x')
     if st.usual_range is None or st.usual_range < TREND_ROOM:
         return False, why, None                             # a calm stock cannot cover the 1% cost: never traded, not news
@@ -1042,14 +1042,15 @@ def _stock_rows(now: datetime) -> list:
             row.update({'ycp': _r(q['ycp']), 'dip_level': _r(level, 1)})
         if _tradable(q):
             ind = st.ind or {}
-            vwap = q['val'] * 1e6 / q['vol']
+            # DSE can report volume before value (val=0 early in the day): no VWAP then.
+            vwap = (q['val'] * 1e6 / q['vol']) if q['val'] > 0 else None
             span = q['high'] - q['low']
             row.update({
                 'traded': True, 'ltp': _r(q['ltp']), 'pct': _r(_pct(q)), 'open': _r(q['open']),
                 'high': _r(q['high']), 'low': _r(q['low']),
                 'range_pct': _r(span / q['ycp'] * 100.0),
                 'pos': _r((q['ltp'] - q['low']) / span * 100.0, 0) if span > 0 else 50,
-                'vwap': _r(vwap), 'vs_vwap': _r((q['ltp'] / vwap - 1.0) * 100.0),
+                'vwap': _r(vwap), 'vs_vwap': _r((q['ltp'] / vwap - 1.0) * 100.0) if vwap else None,
                 'value_mn': _r(q['val']), 'trades': q['trades'],
                 'pace': _r(q['val'] / (st.usual_value * frac), 1) if st.usual_value else None,
                 'to_dip': _r((q['ltp'] / _dip_level(q['ycp']) - 1.0) * 100.0, 1),

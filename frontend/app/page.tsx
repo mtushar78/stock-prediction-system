@@ -91,14 +91,17 @@ export default function Dashboard() {
   const fetchData = async (includeSignals = true) => {
     try {
       setLoading(true);
-      const [statusRes, portRes, alertRes] = await Promise.all([
-        axios.get(`${API_URL}/`),
-        axios.get(`${API_URL}/api/portfolio`),
-        axios.get(`${API_URL}/api/alerts`),
+      // Independent calls: one slow or failing endpoint must not blank the
+      // holdings table (Promise.all used to drop all three on any error).
+      const [statusRes, portRes, alertRes] = await Promise.allSettled([
+        axios.get(`${API_URL}/`, { timeout: 30000 }),
+        axios.get(`${API_URL}/api/portfolio`, { timeout: 45000 }),
+        axios.get(`${API_URL}/api/alerts`, { timeout: 30000 }),
       ]);
-      setSystemStatus(statusRes.data);
-      setPortfolio(portRes.data);
-      setAlerts(alertRes.data);
+      if (statusRes.status === 'fulfilled') setSystemStatus(statusRes.value.data);
+      if (portRes.status === 'fulfilled') setPortfolio(portRes.value.data);
+      else console.error("Holdings failed to load", portRes.reason);
+      if (alertRes.status === 'fulfilled') setAlerts(alertRes.value.data);
       if (includeSignals && histDateRef.current === null) {
         const sigRes = await axios.get(`${API_URL}/api/sniper-signals`);
         setSignals(sigRes.data);

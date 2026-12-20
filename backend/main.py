@@ -1646,22 +1646,49 @@ def _radar_key(engine) -> str:
         return fp
 
 
-def _radar_result(engine) -> dict:
+_RADAR_LAST: dict = {}   # last finished scan; survives the post-scrape cache bust
+
+
+def _radar_result(engine, allow_stale: bool = False) -> dict:
     """The current Buy Radar scan, computed once per data fingerprint. The lock
-    means a burst of requests after a scrape triggers ONE scan, not one each."""
+    means a burst of requests after a scrape triggers ONE scan, not one each.
+
+    allow_stale (page requests only): while another thread is mid-scan, return
+    the last finished scan at once instead of queueing behind the lock. The
+    first scan of a day reloads the history cache and can take many seconds
+    under the scrape's CPU load — the page used to sit on "loading" that long.
+    The scrape job itself never passes this, so emails/robot use fresh data."""
     from src.opportunity_engine import scan
     key = _radar_key(engine)
     hit = _RADAR_CACHE.get(key)
     if hit is not None:
         return hit
-    with _RADAR_LOCK:
+    if allow_stale and _RADAR_LAST.get('res') is not None:
+        # Show the last list now; refresh it in the background (unless a scan
+        # is already running). The page polls, so it picks up the new list.
+        if not _RADAR_LOCK.locked():
+            def _bg():
+                db = DatabaseManager()
+                try:
+                    _radar_result(db.engine)
+                except Exception as e:
+                    logger.error(f"radar background rescan failed: {e}")
+                finally:
+                    db.close()
+            threading.Thread(target=_bg, name="radar-rescan", daemon=True).start()
+        return _RADAR_LAST['res']
+    _RADAR_LOCK.acquire()
+    try:
         hit = _RADAR_CACHE.get(key)
         if hit is not None:
             return hit
         res = scan(engine)
         _RADAR_CACHE.clear()          # only ever hold the current fingerprint
         _RADAR_CACHE[key] = res
+        _RADAR_LAST['res'] = res
         return res
+    finally:
+        _RADAR_LOCK.release()
 
 
 def _radar_after_scrape(is_final: bool) -> dict:
@@ -1712,7 +1739,7 @@ def get_radar():
     from src import radar_notifier
     db = DatabaseManager()
     try:
-        res = dict(_radar_result(db.engine))
+        res = dict(_radar_result(db.engine, allow_stale=True))
         res['recent'] = radar_notifier.recent_picks(db.engine)
         res['reversals'] = radar_notifier.current_reversals(db.engine, day=res.get('as_of'))
         res['email_on'] = radar_notifier.email_configured()
@@ -1762,11 +1789,11 @@ def get_robot():
     db = DatabaseManager()
     try:
         try:
-            res = _radar_result(db.engine)
+            res = _radar_result(db.engine, allow_stale=True)
         except Exception as e:                      # the page must still load without a scan
             logger.error(f"robot: radar scan failed (non-fatal): {e}")
             res = None
-        exit_planner.sync_light(db.engine)
+        exit_planner.sync_light(db.engine, wait=False)
         return paper_robot.status(db.engine, res)
     except Exception as e:
         logger.error(f"robot status failed: {e}")
@@ -2766,7 +2793,7 @@ def _sell_plans(engine, user_id: int, portfolio_df) -> dict:
     raises: the holdings table must still load if the planner has a bad day."""
     try:
         from src import exit_planner
-        exit_planner.sync_light(engine)
+        exit_planner.sync_light(engine, wait=False)
         return exit_planner.plans_for(engine, portfolio_df.to_dict('records'), user_id=user_id)
     except Exception as e:
         logger.error(f"sell plan failed (non-fatal): {e}")
